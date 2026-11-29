@@ -22,12 +22,12 @@ from __future__ import annotations
 from typing import Annotated, Callable, Optional, Sequence, TypedDict
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
 from langgraph.graph import END, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
 from config import settings
+from config.llm import LLMConfig, build_chat_model, use_config
 from mcp_server.mcp_client import get_all_mcp_tools
 from rag.retriever import DocumentIngester, get_rag_tools
 from tools.builtin_tools import get_builtin_tools
@@ -65,14 +65,8 @@ class ResearchState(TypedDict):
 
 # ── LLM factory ────────────────────────────────────────────────────────────────
 
-def _llm(temperature: float = 0, max_tokens: int = 4096) -> ChatOpenAI:
-    return ChatOpenAI(
-        model=settings.LLM_MODEL,
-        openai_api_key=settings.OPENAI_API_KEY,
-        openai_api_base=settings.OPENAI_API_BASE,
-        temperature=temperature,
-        max_tokens=max_tokens,
-    )
+def _llm(temperature: float = 0, max_tokens: int = 4096):
+    return build_chat_model(temperature=temperature, max_tokens=max_tokens)
 
 
 # ── Tool assembly ──────────────────────────────────────────────────────────────
@@ -97,7 +91,7 @@ def supervisor_node(state: ResearchState) -> ResearchState:
     topic = state["topic"]
 
     _emit({"type": "node_start", "node": "supervisor", "phase": phase,
-           "message": f"🧭 Supervisor assessing phase: **{phase}**"})
+           "message": f"Supervisor assessing phase: **{phase}**"})
 
     system_prompt = f"""You are the supervisor of a multi-agent research system.
 Current research topic: {topic}
@@ -119,7 +113,7 @@ Be concise. One paragraph maximum."""
     )
 
     _emit({"type": "node_done", "node": "supervisor", "phase": phase,
-           "message": f"✅ Supervisor decided next action for phase: **{phase}**"})
+           "message": f"Supervisor decided next action for phase: **{phase}**"})
 
     return {
         **state,
@@ -135,7 +129,7 @@ def researcher_node(state: ResearchState) -> ResearchState:
     Searches the web, scrapes pages, queries ArXiv, and builds the knowledge base.
     """
     _emit({"type": "node_start", "node": "researcher", "phase": "research",
-           "message": "🔬 **Researcher Agent** starting — gathering information from web, ArXiv & Wikipedia"})
+           "message": "**Researcher Agent** starting — gathering information from web, ArXiv & Wikipedia"})
 
     tools = _get_all_tools()
     llm_with_tools = _llm().bind_tools(tools)
@@ -177,10 +171,10 @@ Be thorough. Use 5-8 tool calls minimum to gather comprehensive information."""
                 f"{k}={repr(v)[:60]}" for k, v in (tool_args.items() if isinstance(tool_args, dict) else {})
             )
             _emit({"type": "tool_call", "node": "researcher", "tool": tool_name,
-                   "message": f"🔧 Calling **{tool_name}**({preview})"})
+                   "message": f"Calling **{tool_name}**({preview})"})
     else:
         _emit({"type": "node_done", "node": "researcher", "phase": "research",
-               "message": "✅ Researcher finished gathering data — moving to RAG indexing"})
+               "message": "Researcher finished gathering data — moving to RAG indexing"})
 
     return {
         **state,
@@ -197,7 +191,7 @@ def rag_builder_node(state: ResearchState) -> ResearchState:
     This enables semantic retrieval when writing the final report.
     """
     _emit({"type": "node_start", "node": "rag_builder", "phase": "rag_build",
-           "message": "🗄️ **RAG Builder** — indexing collected research into ChromaDB vector store"})
+           "message": "**RAG Builder** — indexing collected research into ChromaDB vector store"})
 
     ingester = DocumentIngester()
     total_chunks = 0
@@ -214,13 +208,13 @@ def rag_builder_node(state: ResearchState) -> ResearchState:
 
     status_msg = HumanMessage(
         content=(
-            f"✅ RAG indexing complete. Ingested {total_chunks} chunks into ChromaDB. "
+            f"RAG indexing complete. Ingested {total_chunks} chunks into ChromaDB. "
             f"The knowledge base is ready for report generation."
         )
     )
 
     _emit({"type": "node_done", "node": "rag_builder", "phase": "rag_build",
-           "message": f"✅ **RAG Builder** complete — {total_chunks} chunks indexed into ChromaDB"})
+           "message": f"**RAG Builder** complete — {total_chunks} chunks indexed into ChromaDB"})
 
     return {
         **state,
@@ -237,7 +231,7 @@ def reporter_node(state: ResearchState) -> ResearchState:
     Combines LLM reasoning with retrieved context for a grounded report.
     """
     _emit({"type": "node_start", "node": "reporter", "phase": "report",
-           "message": "📝 **Reporter Agent** — synthesising research into final structured report"})
+           "message": "**Reporter Agent** — synthesising research into final structured report"})
 
     tools = [*get_rag_tools(), *get_custom_tools()]
     llm_with_tools = _llm(temperature=0.3, max_tokens=8192).bind_tools(tools)
@@ -296,10 +290,10 @@ Report structure:
                 f"{k}={repr(v)[:60]}" for k, v in (tool_args.items() if isinstance(tool_args, dict) else {})
             )
             _emit({"type": "tool_call", "node": "reporter", "tool": tool_name,
-                   "message": f"🔍 Reporter querying **{tool_name}**({preview})"})
+                   "message": f"Reporter querying **{tool_name}**({preview})"})
     else:
         _emit({"type": "node_done", "node": "reporter", "phase": "report",
-               "message": "✅ **Reporter** finished — report generated!"})
+               "message": "**Reporter** finished — report generated!"})
 
     return {
         **state,
@@ -384,7 +378,20 @@ def build_research_graph() -> StateGraph:
 
 # ── Public API ─────────────────────────────────────────────────────────────────
 
-def run_research(topic: str, status_callback: Optional[Callable[[dict], None]] = None) -> dict:
+def run_research(
+    topic: str,
+    status_callback: Optional[Callable[[dict], None]] = None,
+    llm_config: Optional[LLMConfig] = None,
+) -> dict:
+    """
+    Runs the pipeline with the given LLM config (from the UI), or with the .env config
+    when llm_config is None. The config applies to every node and tool of this run only.
+    """
+    with use_config(llm_config):
+        return _run_research(topic, status_callback)
+
+
+def _run_research(topic: str, status_callback: Optional[Callable[[dict], None]] = None) -> dict:
     """
     Entry point to run the full research pipeline.
 
@@ -410,9 +417,9 @@ def run_research(topic: str, status_callback: Optional[Callable[[dict], None]] =
             "report": "",
         }
 
-        _emit({"type": "start", "message": f"🚀 Starting research pipeline for: **{topic}**"})
+        _emit({"type": "start", "message": f"Starting research pipeline for: **{topic}**"})
         final_state = graph.invoke(initial_state, {"recursion_limit": 50})
-        _emit({"type": "complete", "message": "🎉 Research pipeline complete!"})
+        _emit({"type": "complete", "message": "Research pipeline complete!"})
         return final_state
     finally:
         _status_callback = None

@@ -1,0 +1,245 @@
+"""
+config/llm.py
+─────────────
+Decides which LLM provider, API key, chat model and embedding model a run uses.
+
+Two sources, in priority order:
+  1. An explicit LLMConfig for the current run (entered in the Streamlit sidebar).
+  2. .env: LLM_PROVIDER (+ LLM_MODEL), or the first provider that has a real key.
+
+Supported providers: openrouter, openai, gemini, anthropic.
+Gemini and OpenRouter/OpenAI use the OpenAI-compatible API through ChatOpenAI.
+Anthropic uses ChatAnthropic. Anthropic has no embeddings API, so RAG falls back
+to a local embedding model for that provider.
+
+Keys are never written to logs, history or disk by this module.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Iterator, Optional
+
+
+@dataclass(frozen=True)
+class ProviderSpec:
+    label: str
+    key_envs: tuple[str, ...]
+    base_url: Optional[str]          # None for providers with a native SDK (Anthropic)
+    default_model: str
+    default_embedding: Optional[str]  # None -> local embeddings
+
+
+PROVIDERS: dict[str, ProviderSpec] = {
+    "openrouter": ProviderSpec(
+        label="OpenRouter",
+        key_envs=("OPENROUTER_API_KEY",),
+        base_url="https://openrouter.ai/api/v1",
+        default_model="google/gemma-4-26b-a4b-it:free",
+        default_embedding="openai/text-embedding-3-small",
+    ),
+    "openai": ProviderSpec(
+        label="OpenAI",
+        key_envs=("OPENAI_API_KEY",),
+        base_url="https://api.openai.com/v1",
+        default_model="gpt-4o-mini",
+        default_embedding="text-embedding-3-small",
+    ),
+    "gemini": ProviderSpec(
+        label="Google Gemini",
+        key_envs=("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        default_model="gemini-2.5-flash",
+        default_embedding="gemini-embedding-001",
+    ),
+    "anthropic": ProviderSpec(
+        label="Anthropic",
+        key_envs=("ANTHROPIC_API_KEY",),
+        base_url=None,
+        default_model="claude-sonnet-5-5",
+        default_embedding=None,
+    ),
+}
+
+
+class MissingKeyError(RuntimeError):
+    """Raised when a run starts without an API key for the chosen provider."""
+
+
+def _is_placeholder(value: str) -> bool:
+    v = value.strip().lower()
+    return (
+        not v
+        or v.startswith(("your_", "your-"))
+        or v.endswith("_here")
+        or v in {"changeme", "xxx", "replace_me"}
+    )
+
+
+def env_key_for(provider: str) -> str:
+    """Real (non-placeholder) key for a provider from the environment, or ''."""
+    for name in PROVIDERS[provider].key_envs:
+        value = os.getenv(name, "").strip()
+        if value and not _is_placeholder(value):
+            return value
+    return ""
+
+
+@dataclass(frozen=True)
+class LLMConfig:
+    provider: str
+    api_key: str = field(repr=False)
+    model: str
+    embedding_model: Optional[str]  # None -> local embeddings
+
+    @property
+    def is_ready(self) -> bool:
+        return bool(self.api_key)
+
+
+def make_config(provider: str, model: str, ui_key: str = "") -> LLMConfig:
+    """Config for a run started from the UI. A UI key wins over the .env key."""
+    if provider not in PROVIDERS:
+        raise ValueError(f"Unknown provider: {provider}")
+    spec = PROVIDERS[provider]
+    return LLMConfig(
+        provider=provider,
+        api_key=ui_key.strip() or env_key_for(provider),
+        model=model.strip() or spec.default_model,
+        embedding_model=spec.default_embedding,
+    )
+
+
+def env_config() -> LLMConfig:
+    """Config from .env. LLM_PROVIDER picks the provider; otherwise the first provider with a key wins."""
+    explicit = os.getenv("LLM_PROVIDER", "").strip().lower()
+    if explicit:
+        if explicit not in PROVIDERS:
+            raise ValueError(
+                f"LLM_PROVIDER={explicit!r} is not supported. "
+                f"Use one of: {', '.join(PROVIDERS)}"
+            )
+        provider = explicit
+    else:
+        provider = next(
+            (name for name in PROVIDERS if env_key_for(name)),
+            "openrouter",  # no key anywhere; the run will report the missing key
+        )
+
+    spec = PROVIDERS[provider]
+    model = os.getenv("LLM_MODEL", "").strip() or spec.default_model
+    embedding = spec.default_embedding
+    if embedding and os.getenv("EMBEDDING_MODEL", "").strip() and explicit:
+        embedding = os.getenv("EMBEDDING_MODEL").strip()
+    return LLMConfig(
+        provider=provider,
+        api_key=env_key_for(provider),
+        model=model,
+        embedding_model=embedding,
+    )
+
+
+# ── Per-run override ───────────────────────────────────────────────────────────
+
+_current: ContextVar[Optional[LLMConfig]] = ContextVar("llm_config", default=None)
+
+
+def current_config() -> LLMConfig:
+    """The config for the run in progress, falling back to .env."""
+    return _current.get() or env_config()
+
+
+@contextmanager
+def use_config(config: Optional[LLMConfig]) -> Iterator[None]:
+    """Apply a config for the duration of a run. None keeps the .env config."""
+    if config is None:
+        yield
+        return
+    token = _current.set(config)
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
+# ── Model factories ────────────────────────────────────────────────────────────
+
+def _require_key(config: LLMConfig) -> None:
+    if not config.is_ready:
+        label = PROVIDERS[config.provider].label
+        envs = " or ".join(PROVIDERS[config.provider].key_envs)
+        raise MissingKeyError(
+            f"No API key for {label}. Enter one in the sidebar, or set {envs} in .env."
+        )
+
+
+def build_chat_model(config: Optional[LLMConfig] = None, temperature: float = 0.0,
+                     max_tokens: int = 4096):
+    config = config or current_config()
+    _require_key(config)
+    spec = PROVIDERS[config.provider]
+
+    if config.provider == "anthropic":
+        from langchain_anthropic import ChatAnthropic  # optional dependency
+
+        return ChatAnthropic(
+            model=config.model,
+            api_key=config.api_key,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(
+        model=config.model,
+        openai_api_key=config.api_key,
+        openai_api_base=spec.base_url,
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+
+
+class LocalEmbeddings:
+    """Embeddings that run locally through ChromaDB's bundled ONNX model. No API key needed."""
+
+    def __init__(self) -> None:
+        from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
+
+        self._fn = DefaultEmbeddingFunction()
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [[float(x) for x in vec] for vec in self._fn(texts)]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
+
+
+def build_embeddings(config: Optional[LLMConfig] = None):
+    config = config or current_config()
+    if config.embedding_model is None:
+        return LocalEmbeddings()
+
+    _require_key(config)
+    from langchain_openai import OpenAIEmbeddings
+
+    return OpenAIEmbeddings(
+        model=config.embedding_model,
+        openai_api_key=config.api_key,
+        openai_api_base=PROVIDERS[config.provider].base_url,
+        # Skip tiktoken: it downloads OpenAI tokenizer files, and non-OpenAI
+        # endpoints (OpenRouter, Gemini) do not need the client-side token check.
+        check_embedding_ctx_length=False,
+    )
+
+
+def embedding_collection_name(config: Optional[LLMConfig] = None) -> str:
+    """Chroma collection per embedding space, so vectors from different models never mix."""
+    config = config or current_config()
+    space = config.embedding_model or "local-minilm"
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", f"{config.provider}-{space}").strip("-").lower()
+    return f"research-{slug}"[:63].rstrip("-")

@@ -16,10 +16,10 @@ from typing import Type
 import requests
 from bs4 import BeautifulSoup
 from langchain.tools import BaseTool
-from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
 from config import settings
+from config.llm import build_chat_model
 
 
 # ── Input schemas ──────────────────────────────────────────────────────────────
@@ -96,12 +96,7 @@ class TextSummarizerTool(BaseTool):
     args_schema: Type[BaseModel] = SummarizerInput
 
     def _run(self, text: str, focus: str = "") -> str:
-        llm = ChatOpenAI(
-            model=settings.LLM_MODEL,
-            openai_api_key=settings.OPENAI_API_KEY,
-            openai_api_base=settings.OPENAI_API_BASE,
-            temperature=0,
-        )
+        llm = build_chat_model(temperature=0)
         focus_line = f" Focus specifically on: {focus}." if focus else ""
         prompt = (
             f"Summarise the following text into 5-7 clear bullet points.{focus_line}\n\n"

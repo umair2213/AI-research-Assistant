@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "skills": {
+    "no-slop-ui": {
+      "source": "LeoStehlik/no-slop-ui",
+      "commit": "c5f80190f0a6cbd906b81d54e79e2756931077fb",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "23d38c2cdb2ec3eb01cf1bcf723e41827c7d0eba4f0a99bdbd48b4479836b90c"
+    }
+  }
+}

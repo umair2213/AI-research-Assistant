@@ -1,10 +1,10 @@
-# 🧠 AI Research Assistant
+# AI Research Assistant
 
 > A production-grade **multi-agent AI system** that autonomously researches any topic, retrieves academic papers, and generates comprehensive structured reports — powered by **LangGraph**, **LangChain**, **RAG**, custom tools, and **MCP servers**. Featuring a beautiful, real-time **Streamlit Web UI** for live agent activity tracking.
 
 ---
 
-## 🎯 What This Project Demonstrates
+## What This Project Demonstrates
 
 | Skill                 | Implementation                                                                |
 | --------------------- | ----------------------------------------------------------------------------- |
@@ -19,7 +19,7 @@
 
 ---
 
-## 🏗️ Architecture
+## Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -56,7 +56,7 @@ Tool Ecosystem:
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ### 1. Clone & Install
 
@@ -81,7 +81,7 @@ cp .env.example .env
 ### 3. Run a Research Query
 
 ```bash
-# 🌟 Recommended: Streamlit Web UI with live agent tracking
+# Recommended: Streamlit Web UI with live agent tracking
 streamlit run main.py
 
 # CLI Interactive mode
@@ -101,7 +101,7 @@ python mcp_server/research_mcp_server.py
 
 ---
 
-## 📁 Project Structure
+## Project Structure
 
 ```
 ai-research-assistant/
@@ -113,7 +113,7 @@ ai-research-assistant/
 │   └── settings.py                  # Centralised config from .env
 │
 ├── agents/
-│   └── research_graph.py            # ⭐ LangGraph StateGraph (core)
+│   └── research_graph.py            # LangGraph StateGraph (core)
 │       ├── ResearchState            # Shared state TypedDict
 │       ├── supervisor_node()        # Orchestration & routing
 │       ├── researcher_node()        # ReAct agent with all tools
@@ -121,22 +121,22 @@ ai-research-assistant/
 │       └── reporter_node()          # RAG-grounded report writer
 │
 ├── tools/
-│   ├── custom_tools.py              # ⭐ Custom LangChain BaseTool subclasses
+│   ├── custom_tools.py              # Custom LangChain BaseTool subclasses
 │   │   ├── WebScraperTool           # Fetches & cleans web pages
 │   │   ├── TextSummarizerTool       # LLM summarisation tool
 │   │   └── SaveReportTool           # Saves report to disk
 │   └── builtin_tools.py             # Tavily + 
 │
 ├── rag/
-│   └── retriever.py                 # ⭐ Full RAG pipeline
+│   └── retriever.py                 # Full RAG pipeline
 │       ├── DocumentIngester         # Chunking → ChromaDB
 │       └── RAGRetrieverTool         # Semantic search tool
 │
 ├── mcp_server/
-│   ├── research_mcp_server.py       # ⭐ Custom FastMCP server
+│   ├── research_mcp_server.py       # Custom FastMCP server
 │   │   ├── fetch_arxiv_papers()     # ArXiv academic search
 │   │   └── format_citation()        # APA citation formatter
-│   └── mcp_client.py                # ⭐ MCP ↔ LangChain bridge
+│   └── mcp_client.py                # MCP ↔ LangChain bridge
 │       ├── get_local_mcp_tools()    # Connects to local MCP server
 │       └── get_remote_mcp_tools()   # Connects to Brave Search MCP
 │
@@ -145,7 +145,7 @@ ai-research-assistant/
 
 ---
 
-## 🔧 Key Concepts Implemented
+## Key Concepts Implemented
 
 ### LangGraph StateGraph
 The entire workflow is a **directed graph** where each node is an agent. State flows between nodes, with conditional routing determined by the `phase` field. The `ToolNode` creates automatic tool-call execution loops.
@@ -191,21 +191,21 @@ class WebScraperTool(BaseTool):
 
 ---
 
-## 📊 Example Output
+## Example Output
 
 ```text
 *Note: The project includes a highly responsive **Streamlit Web UI** that displays live, step-by-step agent actions, tool calls, and pipeline phases as they occur. Below is an example of the CLI output:*
 
 ```text
-🧠 AI RESEARCH ASSISTANT 🔬
+AI RESEARCH ASSISTANT 
 Powered by: LangGraph • LangChain • RAG • Custom Tools • MCP Servers
 
-▶ Starting research on: LangGraph multi-agent systems
+Starting research on: LangGraph multi-agent systems
 
 Pipeline: Supervisor → Researcher (web + ArXiv +  + Brave MCP) → RAG Indexer → Reporter
 
-🔎 Researching...
-✅ Research complete! (47.3s)
+Researching...
+Research complete! (47.3s)
 
 ═══════════════ Research Report ════════════════
 
@@ -221,7 +221,7 @@ LangGraph is a framework built on LangChain that enables...
 
 ---
 
-## 🛠️ Technologies & Dependencies
+## Technologies & Dependencies
 
 | Package            | Purpose                            |
 | ------------------ | ---------------------------------- |
@@ -240,7 +240,7 @@ LangGraph is a framework built on LangChain that enables...
 
 ---
 
-## 🔌 MCP Server Integration
+## MCP Server Integration
 
 This project includes a **production-ready MCP server** that can be connected to Claude Desktop or any MCP-compatible client:
 
@@ -262,7 +262,7 @@ Available MCP tools:
 
 ---
 
-## 🧪 Testing Individual Components
+## Testing Individual Components
 
 ```bash
 # Test custom tools only
@@ -277,20 +277,20 @@ python -c "from mcp_server.mcp_client import get_local_mcp_tools; tools = get_lo
 
 ---
 
-## 📈 Skills Showcased for AI/ML Engineer Roles
+## Skills Showcased for AI/ML Engineer Roles
 
-- ✅ **Agentic AI** — multi-agent orchestration with LangGraph
-- ✅ **LangChain** — tools, chains, prompts, models
-- ✅ **RAG** — full pipeline from chunking to retrieval
-- ✅ **MCP Protocol** — building and consuming MCP servers
-- ✅ **Tool Development** — custom BaseTool subclasses with Pydantic
-- ✅ **Vector Databases** — ChromaDB for semantic search
-- ✅ **API Integration** — OpenAI, Tavily, Brave, ArXiv
-- ✅ **Clean Architecture** — modular, typed, documented Python
+- **Agentic AI** — multi-agent orchestration with LangGraph
+- **LangChain** — tools, chains, prompts, models
+- **RAG** — full pipeline from chunking to retrieval
+- **MCP Protocol** — building and consuming MCP servers
+- **Tool Development** — custom BaseTool subclasses with Pydantic
+- **Vector Databases** — ChromaDB for semantic search
+- **API Integration** — OpenAI, Tavily, Brave, ArXiv
+- **Clean Architecture** — modular, typed, documented Python
 
 ---
 
-## 📝 License
+## License
 
 MIT License — feel free to fork, extend, and make it your own.
 

@@ -10,7 +10,7 @@ The agent dynamically adds documents to the vector store during research,
 then retrieves relevant chunks when writing the final report.
 
 Architecture:
-  web content → chunking → OpenRouter embeddings → ChromaDB → semantic search
+  web content → chunking → embeddings (provider-specific) → ChromaDB → semantic search
 """
 
 from __future__ import annotations
@@ -21,36 +21,28 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain.tools import BaseTool
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
-from langchain_openai import OpenAIEmbeddings
 from pydantic import BaseModel, Field
 
 from config import settings
-
-# ── Embedding model ───────────────────────────────────────────────────────────
-
-def _get_embeddings() -> OpenAIEmbeddings:
-    return OpenAIEmbeddings(
-        model=settings.EMBEDDING_MODEL,
-        openai_api_key=settings.OPENAI_API_KEY,
-        openai_api_base=settings.OPENAI_API_BASE,
-    )
-
+from config.llm import build_embeddings, current_config, embedding_collection_name
 
 # ── Vector store (ChromaDB) ───────────────────────────────────────────────────
 
-_vector_store: Chroma | None = None
+# One Chroma store per embedding space, so vectors from different models never mix.
+_vector_stores: dict[str, Chroma] = {}
 
 
 def get_vector_store() -> Chroma:
-    """Returns (or lazily creates) the ChromaDB vector store."""
-    global _vector_store
-    if _vector_store is None:
-        _vector_store = Chroma(
-            collection_name="research_documents",
-            embedding_function=_get_embeddings(),
+    """Returns (or lazily creates) the ChromaDB store for the active provider's embeddings."""
+    config = current_config()
+    name = embedding_collection_name(config)
+    if name not in _vector_stores:
+        _vector_stores[name] = Chroma(
+            collection_name=name,
+            embedding_function=build_embeddings(config),
             persist_directory=settings.CHROMA_PERSIST_DIR,
         )
-    return _vector_store
+    return _vector_stores[name]
 
 
 # ── Document Ingester ─────────────────────────────────────────────────────────

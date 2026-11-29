@@ -153,5 +153,5 @@ def server_info() -> str:
 # ── Entry point ────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    print("🚀 Starting ResearchAssistantMCP server via stdio transport...")
+    print("Starting ResearchAssistantMCP server via stdio transport...")
     mcp.run(transport="stdio")
