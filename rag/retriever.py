@@ -15,6 +15,7 @@ Architecture:
 
 from __future__ import annotations
 
+import time
 from typing import Type
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -25,6 +26,9 @@ from pydantic import BaseModel, Field
 
 from config import settings
 from config.llm import build_embeddings, current_config, embedding_collection_name
+from config.logging_setup import get_logger
+
+log = get_logger("rag")
 
 # ── Vector store (ChromaDB) ───────────────────────────────────────────────────
 
@@ -79,7 +83,9 @@ class DocumentIngester:
             Document(page_content=chunk, metadata={"source": source})
             for chunk in chunks
         ]
-        self.store.add_documents(documents)
+        if documents:
+            self.store.add_documents(documents)
+        log.debug("ingest source=%s chars=%d chunks=%d", source, len(text), len(chunks))
         return len(chunks)
 
 
@@ -107,7 +113,10 @@ class RAGRetrieverTool(BaseTool):
 
     def _run(self, query: str) -> str:
         store = get_vector_store()
+        started = time.perf_counter()
         results = store.similarity_search(query, k=settings.MAX_RAG_CHUNKS)
+        log.info("rag search query_chars=%d k=%d results=%d in %.2fs",
+                 len(query), settings.MAX_RAG_CHUNKS, len(results), time.perf_counter() - started)
 
         if not results:
             return "No relevant documents found in the knowledge base yet."

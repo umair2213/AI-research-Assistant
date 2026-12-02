@@ -17,9 +17,14 @@ import subprocess
 import sys
 from typing import Any
 
+import time
+
 from langchain.tools import tool
 
 from config import settings
+from config.logging_setup import get_logger, safe_error
+
+log = get_logger("mcp")
 
 
 # ── Helper: run our local MCP server and call a tool ─────────────────────────
@@ -57,8 +62,10 @@ def _call_local_mcp_tool(tool_name: str, arguments: dict[str, Any]) -> str:
         elif tool_name == "format_citation":
             return module.format_citation(**arguments)
         else:
+            log.warning("local mcp unknown tool=%s", tool_name)
             return f"[MCP ERROR] Unknown tool: {tool_name}"
     except Exception as exc:
+        log.warning("local mcp tool=%s failed: %s", tool_name, safe_error(exc))
         return f"[MCP ERROR] {exc}"
 
 
@@ -72,10 +79,14 @@ def get_local_mcp_tools() -> list[tool]:
 
     def arxiv_search(query: str) -> str:
         """Search ArXiv via our local MCP server."""
-        return _call_local_mcp_tool(
+        started = time.perf_counter()
+        result = _call_local_mcp_tool(
             "fetch_arxiv_papers",
             {"query": query, "max_results": 5},
         )
+        log.info("arxiv query_chars=%d output_chars=%d in %.2fs",
+                 len(query), len(result), time.perf_counter() - started)
+        return result
 
     def format_citation(paper_json: str) -> str:
         """Format a citation via our local MCP server. Input: JSON with title/authors/year/url."""
@@ -123,6 +134,9 @@ def get_remote_mcp_tools() -> list[tool]:
     """
     import httpx
 
+    if not settings.BRAVE_API_KEY:
+        log.info("brave search disabled: BRAVE_API_KEY not set")
+
     def brave_web_search(query: str) -> str:
         """
         Calls Brave Search API — the same endpoint exposed by the official
@@ -138,6 +152,7 @@ def get_remote_mcp_tools() -> list[tool]:
                 "Get a free key at https://brave.com/search/api/"
             )
 
+        started = time.perf_counter()
         try:
             with httpx.Client(timeout=10) as client:
                 response = client.get(
@@ -152,6 +167,9 @@ def get_remote_mcp_tools() -> list[tool]:
                 data = response.json()
 
                 results = data.get("web", {}).get("results", [])
+                log.info("brave query_chars=%d status=%s results=%d in %.2fs",
+                         len(query), response.status_code, len(results),
+                         time.perf_counter() - started)
                 formatted = []
                 for r in results:
                     formatted.append(
@@ -162,6 +180,9 @@ def get_remote_mcp_tools() -> list[tool]:
                 return "\n---\n".join(formatted) if formatted else "No results found."
 
         except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            log.warning("brave query_chars=%d failed status=%s error=%s",
+                        len(query), status or "-", safe_error(exc))
             return f"[Brave MCP ERROR] {exc}"
 
     return [

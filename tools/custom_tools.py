@@ -10,6 +10,7 @@ Custom LangChain tools used by the research agent:
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime
 from typing import Type
 
@@ -20,6 +21,9 @@ from pydantic import BaseModel, Field
 
 from config import settings
 from config.llm import build_chat_model
+from config.logging_setup import get_logger, safe_error, url_ref
+
+log = get_logger("tools")
 
 
 # ── Input schemas ──────────────────────────────────────────────────────────────
@@ -57,6 +61,8 @@ class WebScraperTool(BaseTool):
     args_schema: Type[BaseModel] = WebScraperInput
 
     def _run(self, url: str) -> str:
+        ref = url_ref(url)  # the URL itself is never logged
+        started = time.perf_counter()
         try:
             headers = {"User-Agent": "Mozilla/5.0 (AI Research Assistant Bot)"}
             response = requests.get(url, headers=headers, timeout=10)
@@ -71,9 +77,15 @@ class WebScraperTool(BaseTool):
             text = soup.get_text(separator="\n", strip=True)
 
             # Truncate to avoid token overflow
-            return text[:8000] if len(text) > 8000 else text
+            text = text[:8000] if len(text) > 8000 else text
+            log.info("fetch ref=%s status=%s chars=%d in %.2fs",
+                     ref, response.status_code, len(text), time.perf_counter() - started)
+            return text
 
         except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            log.warning("fetch ref=%s failed status=%s error=%s in %.2fs",
+                        ref, status or "-", safe_error(exc), time.perf_counter() - started)
             return f"[WebScraperTool ERROR] Could not fetch {url}: {exc}"
 
     async def _arun(self, url: str) -> str:
@@ -103,6 +115,9 @@ class TextSummarizerTool(BaseTool):
             f"TEXT:\n{text[:6000]}"
         )
         result = settings.invoke_llm_with_retry(llm, prompt)
+        output = result.content if isinstance(result.content, str) else ""
+        log.info("summarize input_chars=%d focus_set=%s output_chars=%d",
+                 len(text), bool(focus), len(output))
         return result.content
 
     async def _arun(self, text: str, focus: str = "") -> str:
@@ -132,6 +147,8 @@ class SaveReportTool(BaseTool):
         with open(filename, "w", encoding="utf-8") as f:
             f.write(content)
 
+        # The file name contains the topic and the server path: neither is logged.
+        log.info("report saved chars=%d", len(content))
         return f"Report saved to {filename}"
 
     async def _arun(self, content: str, topic: str) -> str:

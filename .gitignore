@@ -72,6 +72,7 @@ cover/
 # Local databases and outputs
 chroma_db/
 output/
+logs/
 *.db
 *.sqlite3
 

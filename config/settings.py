@@ -11,6 +11,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from config.logging_setup import get_logger, safe_error, setup_logging  # noqa: E402
+
+setup_logging()
+log = get_logger("llm")
+
 
 class Settings:
     # Search
@@ -34,10 +39,12 @@ class Settings:
             stop=stop_after_attempt(5),
             wait=wait_exponential(multiplier=1.5, min=2, max=15),
             reraise=True,
-            before_sleep=lambda retry_state: print(
-                f"\nLLM call failed: {retry_state.outcome.exception()}. "
-                f"Retrying in {retry_state.next_action.sleep:.1f}s..."
-            )
+            before_sleep=lambda retry_state: log.warning(
+                "LLM call failed (%s), attempt %d, retrying in %.1fs",
+                safe_error(retry_state.outcome.exception()),
+                retry_state.attempt_number,
+                retry_state.next_action.sleep,
+            ),
         )
         def _run():
             return runnable.invoke(messages)

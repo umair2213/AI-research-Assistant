@@ -24,6 +24,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Iterator, Optional
 
+from config.logging_setup import get_logger, register_secret
+
+log = get_logger("llm")
+
 
 @dataclass(frozen=True)
 class ProviderSpec:
@@ -106,6 +110,7 @@ def make_config(provider: str, model: str, ui_key: str = "") -> LLMConfig:
     if provider not in PROVIDERS:
         raise ValueError(f"Unknown provider: {provider}")
     spec = PROVIDERS[provider]
+    register_secret(ui_key)  # keep a UI-typed key out of every log line
     return LLMConfig(
         provider=provider,
         api_key=ui_key.strip() or env_key_for(provider),
@@ -182,6 +187,8 @@ def build_chat_model(config: Optional[LLMConfig] = None, temperature: float = 0.
     config = config or current_config()
     _require_key(config)
     spec = PROVIDERS[config.provider]
+    log.debug("chat model provider=%s model=%s temperature=%.1f max_tokens=%d",
+              config.provider, config.model, temperature, max_tokens)
 
     if config.provider == "anthropic":
         from langchain_anthropic import ChatAnthropic  # optional dependency

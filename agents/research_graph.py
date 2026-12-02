@@ -19,7 +19,9 @@ to receive real-time progress events for display in Streamlit or other UIs.
 
 from __future__ import annotations
 
-from typing import Annotated, Callable, Optional, Sequence, TypedDict
+import functools
+import time
+from typing import Annotated, Any, Callable, Optional, Sequence, TypedDict
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, StateGraph
@@ -27,11 +29,14 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
 
 from config import settings
-from config.llm import LLMConfig, build_chat_model, use_config
+from config.llm import LLMConfig, build_chat_model, current_config, use_config
+from config.logging_setup import get_logger, run_scope, safe_error
 from mcp_server.mcp_client import get_all_mcp_tools
 from rag.retriever import DocumentIngester, get_rag_tools
 from tools.builtin_tools import get_builtin_tools
 from tools.custom_tools import get_custom_tools
+
+log = get_logger("graph")
 
 # Module-level status callback – set by run_research() before graph.invoke()
 _status_callback: Optional[Callable[[dict], None]] = None
@@ -42,8 +47,37 @@ def _emit(event: dict) -> None:
     if _status_callback is not None:
         try:
             _status_callback(event)
-        except Exception:
-            pass  # Never let UI errors crash the research pipeline
+        except Exception as exc:
+            # Never let UI errors crash the research pipeline
+            log.debug("status callback failed: %s", safe_error(exc))
+
+
+def _timed(node: str):
+    """Logs start, end (with duration) and failure of a graph node. Never logs state content."""
+    def wrap(fn: Callable[[Any], dict]):
+        @functools.wraps(fn)
+        def inner(state):
+            started = time.perf_counter()
+            log.info("node=%s start phase=%s", node, state.get("phase", "-"))
+            try:
+                result = fn(state)
+            except Exception as exc:
+                log.error("node=%s failed after %.2fs: %s",
+                          node, time.perf_counter() - started, safe_error(exc))
+                raise
+            log.info("node=%s done in %.2fs next_phase=%s",
+                     node, time.perf_counter() - started, result.get("phase", "-"))
+            return result
+        return inner
+    return wrap
+
+
+def _tool_names(tool_calls) -> str:
+    names = [
+        (tc.get("name") if isinstance(tc, dict) else getattr(tc, "name", None)) or "?"
+        for tc in tool_calls or []
+    ]
+    return ",".join(names) if names else "-"
 
 
 # ── Shared State ───────────────────────────────────────────────────────────────
@@ -82,6 +116,7 @@ def _get_all_tools() -> list:
 
 # ── Node 1: Supervisor ─────────────────────────────────────────────────────────
 
+@_timed("supervisor")
 def supervisor_node(state: ResearchState) -> ResearchState:
     """
     Routes the workflow based on current phase.
@@ -123,6 +158,7 @@ Be concise. One paragraph maximum."""
 
 # ── Node 2: Researcher ─────────────────────────────────────────────────────────
 
+@_timed("researcher")
 def researcher_node(state: ResearchState) -> ResearchState:
     """
     The main research agent with access to ALL tools.
@@ -161,6 +197,10 @@ Be thorough. Use 5-8 tool calls minimum to gather comprehensive information."""
         + list(state["messages"])
     )
 
+    log.info("researcher tool_calls=%d tools=%s",
+             len(getattr(response, "tool_calls", None) or []),
+             _tool_names(getattr(response, "tool_calls", None)))
+
     # Emit each tool call the researcher is about to make
     if hasattr(response, "tool_calls") and response.tool_calls:
         for tc in response.tool_calls:
@@ -185,6 +225,7 @@ Be thorough. Use 5-8 tool calls minimum to gather comprehensive information."""
 
 # ── Node 3: RAG Builder ────────────────────────────────────────────────────────
 
+@_timed("rag_builder")
 def rag_builder_node(state: ResearchState) -> ResearchState:
     """
     Extracts all text gathered during research and ingests it into ChromaDB.
@@ -195,6 +236,7 @@ def rag_builder_node(state: ResearchState) -> ResearchState:
 
     ingester = DocumentIngester()
     total_chunks = 0
+    ingested_docs = 0
 
     # Extract text content from tool results in message history
     for message in state["messages"]:
@@ -205,6 +247,9 @@ def rag_builder_node(state: ResearchState) -> ResearchState:
                 source = getattr(message, "name", "research_agent")
                 chunks = ingester.ingest(content, source=source)
                 total_chunks += chunks
+                ingested_docs += 1
+
+    log.info("rag_builder ingested docs=%d chunks=%d", ingested_docs, total_chunks)
 
     status_msg = HumanMessage(
         content=(
@@ -225,6 +270,7 @@ def rag_builder_node(state: ResearchState) -> ResearchState:
 
 # ── Node 4: Reporter ───────────────────────────────────────────────────────────
 
+@_timed("reporter")
 def reporter_node(state: ResearchState) -> ResearchState:
     """
     Generates the final structured research report using RAG retrieval.
@@ -280,6 +326,10 @@ Report structure:
         [SystemMessage(content=system_prompt)]
         + list(state["messages"])
     )
+
+    log.info("reporter tool_calls=%d tools=%s",
+             len(getattr(response, "tool_calls", None) or []),
+             _tool_names(getattr(response, "tool_calls", None)))
 
     # Emit tool calls reporter is making (RAG queries, save_report, etc.)
     if hasattr(response, "tool_calls") and response.tool_calls:
@@ -387,8 +437,19 @@ def run_research(
     Runs the pipeline with the given LLM config (from the UI), or with the .env config
     when llm_config is None. The config applies to every node and tool of this run only.
     """
-    with use_config(llm_config):
-        return _run_research(topic, status_callback)
+    with run_scope(), use_config(llm_config):
+        cfg = current_config()
+        log.info("run start topic_chars=%d provider=%s model=%s",
+                 len(topic), cfg.provider, cfg.model)
+        started = time.perf_counter()
+        try:
+            final_state = _run_research(topic, status_callback)
+        except Exception as exc:
+            log.error("run failed after %.1fs: %s", time.perf_counter() - started, safe_error(exc))
+            raise
+        log.info("run complete in %.1fs report_chars=%d",
+                 time.perf_counter() - started, len(final_state.get("report") or ""))
+        return final_state
 
 
 def _run_research(topic: str, status_callback: Optional[Callable[[dict], None]] = None) -> dict:

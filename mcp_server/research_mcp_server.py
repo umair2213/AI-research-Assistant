@@ -16,6 +16,7 @@ Then connect to it via stdio transport in your agent (see mcp_client.py).
 from __future__ import annotations
 
 import json
+import sys
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -153,5 +154,7 @@ def server_info() -> str:
 # ── Entry point ────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
-    print("Starting ResearchAssistantMCP server via stdio transport...")
+    # stdout is the MCP protocol channel under stdio transport; anything printed
+    # there corrupts the JSON-RPC stream. Diagnostics must go to stderr.
+    print("Starting ResearchAssistantMCP server via stdio transport...", file=sys.stderr)
     mcp.run(transport="stdio")

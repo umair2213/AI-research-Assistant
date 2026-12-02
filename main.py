@@ -25,6 +25,11 @@ from dotenv import load_dotenv
 
 load_dotenv()  # load .env before anything else
 
+from config.logging_setup import get_logger, redact, safe_error, setup_logging  # noqa: E402
+
+setup_logging()
+log = get_logger("app")
+
 try:
     import langsmith
 
@@ -34,13 +39,13 @@ try:
 
     if _ls_api_key and _ls_tracing:
         _ls_client = langsmith.Client(api_key=_ls_api_key)
-        print(f"LangSmith tracing enabled  (project: {_ls_project})")
+        log.info("langsmith tracing enabled project=%s", _ls_project)
     else:
         _ls_client = None
-        print("LangSmith tracing disabled (set LANGCHAIN_API_KEY + LANGCHAIN_TRACING_V2=true to enable)")
+        log.info("langsmith tracing disabled (LANGCHAIN_API_KEY and LANGCHAIN_TRACING_V2 not both set)")
 except ImportError:
     _ls_client = None
-    print("langsmith package not found - pip install langsmith to enable tracing")
+    log.warning("langsmith package not installed; tracing unavailable")
 
 from rich.console import Console
 from rich.markdown import Markdown
@@ -115,7 +120,8 @@ def run(topic: str):
             progress.update(task, description="Research complete")
         except Exception as exc:
             progress.stop()
-            console.print(f"\n[bold red]Error during research:[/bold red] {exc}")
+            log.error("cli run failed: %s", safe_error(exc))
+            console.print(f"\n[bold red]Error during research:[/bold red] {redact(str(exc))}")
             raise
 
     elapsed = time.time() - start_time
@@ -834,7 +840,8 @@ def streamlit_app():
                 )
                 result_holder["state"] = final_state
             except Exception as exc:
-                result_holder["error"] = str(exc)
+                log.error("ui run failed: %s", safe_error(exc))
+                result_holder["error"] = redact(str(exc))
             finally:
                 event_queue.put({"type": "__done__"})
 
@@ -1036,7 +1043,8 @@ def streamlit_app():
                                 )
                             status_box.update(label="Report updated", state="complete", expanded=False)
                         except Exception as exc:
-                            reply = f"Could not update the report: {exc}"
+                            log.error("ui edit failed: %s", safe_error(exc))
+                            reply = f"Could not update the report: {redact(str(exc))}"
                             status_box.update(label="Update failed", state="error", expanded=False)
             st.session_state.chat += [
                 {"role": "user", "text": instruction},
