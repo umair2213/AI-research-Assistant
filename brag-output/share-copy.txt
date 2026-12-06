@@ -1,0 +1,1 @@
+Type a topic and four agents (Supervisor, Researcher, RAG Indexer, Reporter) search the web, ArXiv, Wikipedia and Brave, index it in ChromaDB, and hand you a structured Markdown report. Then just chat to edit it: drop a section, add details from a link, undo, download.

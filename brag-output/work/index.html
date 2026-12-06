@@ -1,0 +1,229 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="app.css">
+<style>
+/* video overrides: every frame is a pure function of time */
+*, *::before, *::after { animation: none !important; transition: none !important; }
+html,body{margin:0;width:1920px;height:1080px;overflow:hidden}
+body{background:linear-gradient(180deg,#DDE2F2 0%,#E4E8F5 100%);font-family:"Source Sans 3","Source Sans Pro","Noto Sans",system-ui,sans-serif;color:#1D1B3B}
+.scene{position:absolute;inset:0;display:none}
+.cap{position:absolute;top:70px;left:0;right:0;text-align:center;font-size:56px;font-weight:700;color:#2E2A78;letter-spacing:-.01em}
+.cap small{display:block;font-size:22px;letter-spacing:.14em;text-transform:uppercase;color:#8A8FA8;font-weight:700;margin-bottom:6px}
+.comp{position:absolute;left:50%;top:200px;transform-origin:top center}
+.ara-hero{animation:none;margin-bottom:0}
+.hero-big h1{font-size:2.6rem!important}
+.pill{display:flex;align-items:center;background:#fff;border:1px solid #DCE1F2;border-radius:999px;box-shadow:0 -2px 6px rgba(46,42,120,.05),0 18px 40px -12px rgba(46,42,120,.45);padding:6px 6px 6px 22px;font-size:17px;height:44px;box-sizing:content-box}
+.pill .txt{flex:1;white-space:nowrap}
+.pill .ph{color:#9AA0B8}
+.caret{display:inline-block;width:2px;height:20px;background:#3B3590;vertical-align:-4px;margin-left:1px}
+.send{width:40px;height:40px;border-radius:50%;background:#3B3590;color:#fff;display:grid;place-items:center;box-shadow:0 8px 16px -6px rgba(59,53,144,.8)}
+.send.off{background:#DDE3F5;box-shadow:none}
+.srcrow{display:flex;gap:10px;align-items:center;margin:0 0 14px}
+.srcrow .ara-chip{margin:0;font-size:.9rem;padding:6px 16px}
+.arrow{color:#8A8FA8;font-weight:700}
+.md{font-size:15px;line-height:1.55}
+.md h1{font-size:1.75rem;margin:0 0 10px;color:#2E2A78}
+.md h2{font-size:1.3rem;border-left:4px solid #3B3590;padding-left:12px;margin:18px 0 8px;color:#2E2A78}
+.md p{margin:0 0 6px}
+.md ul{margin:0;padding-left:22px}.md li{margin:3px 0}
+.md a{color:#3B3590}
+.card{background:#fff;border-radius:22px;box-shadow:var(--shadow);padding:22px 28px;position:relative;overflow:hidden}
+.fade::after{content:"";position:absolute;left:0;right:0;bottom:0;height:70px;background:linear-gradient(to bottom,rgba(255,255,255,0),#fff)}
+.compact.md{font-size:13.5px;line-height:1.5}
+.compact.md h1{font-size:1.35rem}.compact.md h2{font-size:1.05rem;margin:12px 0 5px}
+.btnrow{display:flex;gap:12px;margin-top:14px}
+.btn{border-radius:999px;background:#DDE3F5;color:#3B3590;font-weight:600;padding:9px 20px;font-size:14px}
+.msgs{display:flex;flex-direction:column;gap:10px}
+[data-testid="stChatMessage"]{display:flex;gap:12px;align-items:flex-start;font-size:14.5px;line-height:1.4;animation:none}
+.av{flex:0 0 30px;height:30px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:700}
+.tag{display:inline-block;background:#DDE3F5;color:#3B3590;border-radius:999px;font-size:11px;font-weight:700;padding:1px 9px;margin-left:8px;vertical-align:2px}
+</style></head>
+<body>
+
+<!-- S1 hook -->
+<div class="scene" id="s1">
+  <div class="cap" id="c1">Start with a topic.</div>
+  <div class="comp" id="k1" style="width:880px">
+    <div class="ara-hero"><small>LangGraph · RAG · MCP</small><h1>AI Research Assistant</h1>
+      <p>Type a topic in the chat box below to generate a report, then keep chatting to edit it.</p>
+      <div class="ara-pills"><span>Web + ArXiv</span><span>ChromaDB RAG</span><span>Structured report</span></div></div>
+    <div class="pill" id="pill1" style="margin-top:36px"><div class="txt" id="typed1"></div><div class="send" id="send1"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div></div>
+  </div>
+</div>
+
+<!-- S2 agents -->
+<div class="scene" id="s2">
+  <div class="cap"><small>Agent activity</small><span>Four agents. One pipeline.</span></div>
+  <div class="comp" id="k2" style="width:880px;top:250px">
+    <div style="margin-bottom:6px"><span class="ara-status" id="status2"></span></div>
+    <div id="stepper2"></div>
+    <div class="srcrow" id="src2"></div>
+    <div class="ara-log" id="log2" style="height:236px;max-height:none;overflow:hidden"></div>
+  </div>
+</div>
+
+<!-- S3 report -->
+<div class="scene" id="s3">
+  <div class="cap"><small>Reporter</small><span>A structured report.</span></div>
+  <div class="comp" id="k3" style="width:880px;top:230px">
+    <span class="ara-chip" style="animation:none">Solar energy storage trends</span>
+    <div class="ara-stats" id="stats3" style="margin:6px 0 14px">
+      <div class="ara-stat"><b>640</b><span>Words</span></div><div class="ara-stat"><b>3 min</b><span>Read time</span></div><div class="ara-stat"><b>38s</b><span>Research time</span></div></div>
+    <div class="card fade" style="height:350px"><div class="md" id="md3"></div></div>
+  </div>
+</div>
+
+<!-- S4 chat edit -->
+<div class="scene" id="s4">
+  <div class="cap"><small>Chat editing</small><span>Then edit it by chatting.</span></div>
+  <div class="comp" id="k4" style="width:1000px;top:230px">
+    <div style="display:flex;gap:22px;align-items:flex-start">
+      <div style="flex:0 0 560px">
+        <div class="card" style="height:400px;padding:20px 26px"><div class="md compact" id="md4"></div></div>
+        <div class="btnrow" id="btns4"><div class="btn" id="dl4">Download report (.md)</div><div class="btn" id="undo4">Undo last change</div></div>
+      </div>
+      <div style="flex:1;display:flex;flex-direction:column;height:476px">
+        <div class="msgs" id="msgs4" style="flex:1"></div>
+        <div class="pill" style="font-size:14px;height:36px;padding-left:18px"><div class="txt" id="typed4"></div><div class="send" style="width:34px;height:34px" id="send4"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- S5 outro -->
+<div class="scene" id="s5">
+  <div class="cap" id="c5">Topic in. Report out.</div>
+  <div class="comp hero-big" id="k5" style="width:880px;top:330px">
+    <div class="ara-brand" style="margin-bottom:22px"><div class="ara-logo">AR</div><div><b>AI Research Assistant</b><span>Chat in, report out</span></div></div>
+    <div class="ara-hero" id="hero5"><small>LangGraph · RAG · MCP</small><h1>AI Research Assistant</h1>
+      <p>From a topic to a structured report, then edit it by chat.</p>
+      <div class="ara-pills"><span>Web + ArXiv</span><span>ChromaDB RAG</span><span>Structured report</span></div></div>
+  </div>
+</div>
+
+<script>
+const B=0.625, FPS=30;
+const S=[0,5,13,19,27,32].map(b=>b*B);   // scene starts (beats 0,5,13,19,27,32)
+const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+const ease=x=>1-Math.pow(1-clamp(x),3);
+const $=id=>document.getElementById(id);
+const sceneEls=['s1','s2','s3','s4','s5'].map($);
+const comps=['k1','k2','k3','k4','k5'].map($);
+const SC=[1.75,1.5,1.4,1.5,1.9];
+const TOP=[200,250,230,230,330];
+function rise(el,t,t0,d=.45,dy=16){const p=ease((t-t0)/d);el.style.opacity=p;el.style.transform=`translateY(${(1-p)*dy}px)`;el.style.display=p>0?'':'none';return p}
+function typed(str,t,t0,cps){const n=clamp(Math.floor((t-t0)*cps),0,str.length);return str.slice(0,n)}
+const caret=t=>(Math.floor(t*2)%2===0)?'<span class="caret"></span>':'<span class="caret" style="opacity:0"></span>';
+
+/* ---------- S1 ---------- */
+function r1(t){
+  rise($('c1'),t,.2,.5,12);
+  rise($('k1').children[0],t,0,.5,20);
+  rise($('pill1'),t,.5,.5,16);
+  const full='Solar energy storage trends';
+  const s=typed(full,t,1.0,12);
+  const sent=t>2.7;
+  $('typed1').innerHTML=(s?s:'<span class="ph">Research topic, e.g. LangGraph multi-agent systems</span>')+(sent?'':caret(t));
+  if(!s)$('typed1').innerHTML='<span class="ph">Research topic, e.g. LangGraph multi-agent systems</span>'+caret(t);
+  const press=sent?clamp(1-(t-2.7)/.2):0;
+  $('send1').style.transform=`scale(${1-.12*press})`;
+  $('send1').className='send'+(s.length?'':' off');
+}
+/* ---------- S2 ---------- */
+const NODES=['Supervisor','Researcher','RAG Indexer','Reporter'];
+const NT=[[.2,.9],[.9,2.9],[2.9,3.7],[3.7,4.3]];   // active start, done
+const SRC=[['Web search',1.1],['ArXiv',1.5],['Wikipedia',1.9],['Brave',2.3]];
+const LOG=[[.3,'','Supervisor › plan: research → index → report'],[1.1,'is-tool','web_search · Solar energy storage trends'],[1.5,'is-tool','arxiv_search · latest papers'],[1.9,'is-tool','wikipedia · background'],[2.3,'is-tool','brave_search · fresh sources'],[3.0,'','RAG Indexer › chunks embedded into ChromaDB'],[3.8,'','Reporter › writing structured Markdown report'],[4.3,'is-done','✓ Report ready']];
+function r2(t){
+  let st='Supervisor is routing…';
+  NT.forEach((n,i)=>{if(t>=n[0])st=NODES[i]+' is '+['routing','gathering sources','indexing','writing'][i]+'…'});
+  if(t>=4.3)st='Report ready';
+  $('status2').textContent=st;
+  let h='';
+  NT.forEach((n,i)=>{
+    const done=t>=n[1],act=!done&&t>=n[0];
+    const pulse=act?`box-shadow:0 0 0 ${((t*1.6)%1)*14}px rgba(59,53,144,${.45*(1-((t*1.6)%1))})`:'';
+    const sc=act?1.0:1;
+    h+=`<div class="ara-node ${done?'is-done':act?'is-active':''}" style="min-width:110px"><div class="ara-dot" style="${pulse}">${done?'✓':i+1}</div><small>${NODES[i]}</small></div>`;
+    if(i<3){const p=clamp((t-n[0])/(n[1]-n[0]));
+      h+=`<div class="ara-line"><i style="width:${p*100}%;background:${done?'#2FA97C':'#3B3590'}"></i></div>`}
+  });
+  $('stepper2').innerHTML=`<div class="ara-stepper" style="animation:none">${h}</div>`;
+  let sh='';
+  SRC.forEach(([n,t0])=>{const on=t>=t0,fin=t>=t0+.7;
+    sh+=`<span class="ara-chip" style="${on?(fin?'':'background:#3B3590;color:#fff'):'opacity:.35'}">${n}${fin?' ✓':''}</span>`});
+  const ci=t>=3.0;
+  sh+=`<span class="arrow" style="opacity:${ci?1:.35}">→</span><span class="ara-chip" style="${ci?(t>=3.7?'':'background:#3B3590;color:#fff'):'opacity:.35'}">ChromaDB index${t>=3.7?' ✓':''}</span>`;
+  $('src2').innerHTML=sh;
+  let lh='';
+  LOG.forEach(([t0,c,txt])=>{if(t>=t0){const p=ease((t-t0)/.35);lh+=`<div class="ara-log-line ${c}" style="opacity:${p};transform:translateY(${(1-p)*8}px)">${txt}</div>`}});
+  $('log2').innerHTML=lh;
+}
+/* ---------- S3 ---------- */
+const R3=[['h1','Solar Energy Storage Trends'],['h2','Executive Summary'],['p','Battery storage is reshaping how solar power is dispatched, with grid-scale and home systems growing side by side.'],['h2','Key Findings'],['li','Lithium-ion remains the dominant technology'],['li','Longer-duration chemistries are entering pilots'],['h2','Costs &amp; Economics'],['li','Pack prices have trended downward over a decade'],['li','Financing models shape adoption']];
+function r3(t){
+  [...$('stats3').children].forEach((e,i)=>rise(e,t,.25+i*.12,.4,12));
+  let h='',open=false;
+  R3.forEach(([k,txt],i)=>{
+    const t0=.55+i*.32,p=ease((t-t0)/.35); if(p<=0)return;
+    const st=`opacity:${p};transform:translateY(${(1-p)*8}px)`;
+    if(k==='li'){h+=`<ul style="${st}"><li>${txt}</li></ul>`}else h+=`<${k} style="${st}">${txt}</${k}>`});
+  $('md3').innerHTML=h;
+}
+/* ---------- S4 ---------- */
+function bubble(role,txt,p){
+  const u=role==='u';
+  return `<div data-testid="stChatMessage" style="${u?'background:#3B3590;color:#fff':''};opacity:${p};transform:translateY(${(1-p)*10}px)"><div class="av" style="${u?'background:rgba(255,255,255,.2);color:#fff':'background:#3B3590;color:#fff'}">${u?'You':'AR'}</div><div style="padding-top:5px;${u?'color:#fff':''}">${txt}</div></div>`}
+function r4(t){
+  // report: costs collapses at 1.9..2.5; new section appears 3.1
+  const col=ease((t-1.9)/.55), add=ease((t-3.2)/.5);
+  const hl=t>=3.2&&t<4.4?clamp(1-(t-3.7)/.7)*(1):0;
+  let h=`<h1>Solar Energy Storage Trends</h1><h2>Executive Summary</h2><p>Battery storage is reshaping how solar power is dispatched.</p><h2>Key Findings</h2><ul><li>Lithium-ion remains the dominant technology</li><li>Longer-duration chemistries are entering pilots</li></ul>`;
+  if(col<1){h+=`<div style="overflow:hidden;max-height:${(1-col)*120}px;opacity:${1-col}"><h2>Costs &amp; Economics</h2><ul><li>Pack prices have trended downward over a decade</li><li>Financing models shape adoption</li></ul></div>`}
+  if(add>0){h+=`<div style="overflow:hidden;max-height:${add*140}px;opacity:${add};background:rgba(221,227,245,${.9*hl});border-radius:12px;margin-top:4px"><h2>Grid-scale Batteries<span class="tag">from link</span></h2><ul><li>Utility projects pair storage with new solar farms</li><li>Dispatch shifts supply into the evening peak</li></ul></div>`}
+  h+=`<h2>Sources</h2><p>ArXiv · Wikipedia · web &amp; Brave results${add>0?' · <a>example.com/storage-brief</a>':''}</p>`;
+  $('md4').innerHTML=h;
+  // chat typing 0.5..1.45, send at 1.55
+  const m1='Remove the Costs section', m2='Add details from example.com/storage-brief';
+  let ty='',typing=false;
+  if(t<1.55){ty=typed(m1,t,.5,26);typing=true}
+  else if(t>=2.45&&t<3.15){ty=typed(m2,t,2.45,60);typing=true}
+  $('typed4').innerHTML=(ty||'<span class="ph" style="color:#9AA0B8">Ask for changes…</span>')+(typing?caret(t):'');
+  $('send4').className='send'+(ty?'':' off');
+  let mh='';
+  const ev=[[1.6,'u',m1],[2.2,'a','Removed “Costs &amp; Economics”.'],[3.15,'u',m2],[3.55,'a','Added “Grid-scale Batteries” from the link.']];
+  ev.forEach(([t0,r,x])=>{const p=ease((t-t0)/.35);if(p>0)mh+=bubble(r,x,p)});
+  $('msgs4').innerHTML=mh;
+  // buttons
+  rise($('btns4'),t,3.5,.4,8);
+  const un=clamp(1-Math.abs(t-4.05)/.25);
+  const dlp=t>=4.3;
+  $('undo4').style.transform=`translateY(${-3*un}px)`;$('undo4').style.boxShadow=un>0?`0 10px 20px -8px rgba(46,42,120,${.35*un})`:'none';
+  $('dl4').style.background=dlp?'#3B3590':'#DDE3F5';$('dl4').style.color=dlp?'#fff':'#3B3590';
+  $('dl4').textContent=dlp?'Downloaded ✓':'Download report (.md)';
+}
+/* ---------- S5 ---------- */
+function r5(t){
+  rise($('c5'),t,.15,.5,12);
+  rise($('k5').children[0],t,.1,.5,14);
+  rise($('hero5'),t,.35,.6,22);
+  $('k5').style.opacity=1;
+}
+
+const R=[r1,r2,r3,r4,r5];
+window.render=function(T){
+  for(let i=0;i<5;i++){
+    const a=S[i],b=S[i+1],el=sceneEls[i];
+    if(T<a||T>=b){el.style.display='none';continue}
+    const t=T-a, d=b-a;
+    el.style.display='block';
+    comps[i].style.transform=`translateX(-50%) scale(${SC[i]})`;
+    comps[i].style.top=TOP[i]+'px';
+    R[i](t);
+    const o=Math.min(ease(t/.3), i==4?1:clamp((d-t)/.25));
+    el.style.opacity=o;
+  }
+};
+document.fonts.ready.then(()=>{window.ready=true;render(0)});
+</script>
+</body></html>
