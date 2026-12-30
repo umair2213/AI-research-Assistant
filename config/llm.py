@@ -17,6 +17,7 @@ Keys are never written to logs, history or disk by this module.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from contextlib import contextmanager
@@ -24,6 +25,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Iterator, Optional
 
+from config.errors import RunError
 from config.logging_setup import get_logger, register_secret
 
 log = get_logger("llm")
@@ -68,6 +70,10 @@ PROVIDERS: dict[str, ProviderSpec] = {
         default_embedding=None,
     ),
 }
+
+
+class ConfigError(RunError, ValueError):
+    """The .env configuration is not usable."""
 
 
 class MissingKeyError(RuntimeError):
@@ -124,8 +130,8 @@ def env_config() -> LLMConfig:
     explicit = os.getenv("LLM_PROVIDER", "").strip().lower()
     if explicit:
         if explicit not in PROVIDERS:
-            raise ValueError(
-                f"LLM_PROVIDER={explicit!r} is not supported. "
+            raise ConfigError(
+                f"LLM_PROVIDER is set to an unsupported value. "
                 f"Use one of: {', '.join(PROVIDERS)}"
             )
         provider = explicit
@@ -182,8 +188,82 @@ def _require_key(config: LLMConfig) -> None:
         )
 
 
+def clean_text(text: str) -> str:
+    """Replace lone surrogates: they cannot be encoded into the next request."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _not_an_object(arguments) -> bool:
+    try:
+        value = json.loads(arguments, strict=False)
+    except (TypeError, ValueError):
+        return False  # LangChain already reports these as invalid tool calls
+    return value is not None and not isinstance(value, dict)
+
+
+def _chat_openai_class():
+    """
+    ChatOpenAI that survives tool arguments which are valid JSON but not an object
+    ([1,2], "s", 5). LangChain raises on those; here they become invalid tool calls,
+    which the tool loop answers like any other malformed call.
+    """
+    from langchain_openai import ChatOpenAI
+
+    class SafeChatOpenAI(ChatOpenAI):
+        def _create_chat_result(self, response, generation_info=None):
+            if not isinstance(response, dict) and hasattr(response, "model_dump"):
+                response = response.model_dump(warnings=False)
+            if isinstance(response, dict):
+                for choice in response.get("choices") or []:
+                    for call in ((choice or {}).get("message") or {}).get("tool_calls") or []:
+                        function = call.get("function") or {}
+                        if _not_an_object(function.get("arguments")):
+                            function["arguments"] = "not an object: " + function["arguments"]
+            return super()._create_chat_result(response, generation_info)
+
+    return SafeChatOpenAI
+
+
+def _chat_anthropic_class():
+    """The same guard for Anthropic: a tool input that is not an object becomes empty."""
+    from langchain_anthropic import ChatAnthropic  # optional dependency
+
+    class SafeChatAnthropic(ChatAnthropic):
+        def _format_output(self, data, **kwargs):
+            for block in getattr(data, "content", None) or []:
+                if getattr(block, "type", "") == "tool_use" and not isinstance(block.input, dict):
+                    block.input = {}
+            return super()._format_output(data, **kwargs)
+
+    return SafeChatAnthropic
+
+
+def as_text(content) -> str:
+    """Plain text of a model or tool message. Content-block lists keep only the text blocks."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            b if isinstance(b, str)
+            else str(b.get("text") or "") if isinstance(b, dict) and b.get("type") in (None, "text")
+            else ""
+            for b in content
+        )
+    return str(content)
+
+
+def _default_timeout() -> float:
+    from config.settings import settings  # imported late: settings imports this module
+
+    return settings.LLM_TIMEOUT
+
+
 def build_chat_model(config: Optional[LLMConfig] = None, temperature: float = 0.0,
-                     max_tokens: int = 4096):
+                     max_tokens: int = 4096, timeout: Optional[float] = None):
+    """SDK retries are off: settings.invoke_llm_with_retry is the only retry layer."""
+    timeout = timeout or _default_timeout()
     config = config or current_config()
     _require_key(config)
     spec = PROVIDERS[config.provider]
@@ -191,23 +271,23 @@ def build_chat_model(config: Optional[LLMConfig] = None, temperature: float = 0.
               config.provider, config.model, temperature, max_tokens)
 
     if config.provider == "anthropic":
-        from langchain_anthropic import ChatAnthropic  # optional dependency
-
-        return ChatAnthropic(
+        # No temperature: current Claude models reject it.
+        return _chat_anthropic_class()(
             model=config.model,
             api_key=config.api_key,
-            temperature=temperature,
             max_tokens=max_tokens,
+            default_request_timeout=timeout,
+            max_retries=0,
         )
 
-    from langchain_openai import ChatOpenAI
-
-    return ChatOpenAI(
+    return _chat_openai_class()(
         model=config.model,
         openai_api_key=config.api_key,
         openai_api_base=spec.base_url,
         temperature=temperature,
         max_tokens=max_tokens,
+        timeout=timeout,
+        max_retries=0,
     )
 
 
@@ -241,6 +321,8 @@ def build_embeddings(config: Optional[LLMConfig] = None):
         # Skip tiktoken: it downloads OpenAI tokenizer files, and non-OpenAI
         # endpoints (OpenRouter, Gemini) do not need the client-side token check.
         check_embedding_ctx_length=False,
+        timeout=_default_timeout(),
+        max_retries=0,
     )
 
 

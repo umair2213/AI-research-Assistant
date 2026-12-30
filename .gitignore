@@ -66,8 +66,9 @@ cover/
 # VS Code
 .vscode/
 
-# Streamlit
-.streamlit/
+# Streamlit (config.toml is tracked: theme and safe server defaults)
+.streamlit/*
+!.streamlit/config.toml
 
 # Local databases and outputs
 chroma_db/

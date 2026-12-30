@@ -27,7 +27,7 @@ Environment:
 Usage:
   from config.logging_setup import get_logger, run_scope, safe_error, url_ref
   log = get_logger("graph")
-  log.info("node=%s done in %.2fs", "supervisor", 1.2)
+  log.info("node=%s done in %.2fs", "researcher", 1.2)
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Iterator
 
-FORMAT = "%(asctime)s | %(levelname)-7s | %(name)s | run=%(run_id)s | %(message)s"
+FORMAT = "%(asctime)s | %(levelname)-7s | %(name)s | %(module)s:%(lineno)d | run=%(run_id)s | %(message)s"
 _APP_LOGGER = "app"
 _LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
 _MAX_MESSAGE_CHARS = 300
@@ -62,13 +62,16 @@ _SECRET_PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"AIza[0-9A-Za-z_\-]{20,}"), "<api-key>"),
     (re.compile(r"lsv2_[A-Za-z0-9_]{8,}"), "<api-key>"),
     (re.compile(r"(?i)bearer\s+[^\s'\"]+"), "Bearer <redacted>"),
-    (re.compile(r"(?i)((?:api[_-]?key|apikey|token|secret|password|x-subscription-token)\s*[=:]\s*)[^\s&'\"]+"),
+    # key=value and key: value, including quoted names ("api_key": "...").
+    (re.compile(r"(?i)((?:api[_-]?key|apikey|token|secret|password|authorization|[_-]key)[\"']?\s*[=:]\s*[\"']?)"
+                r"(?!Bearer\b)[^\s&'\",}<]+"),
      r"\1<redacted>"),
     (re.compile(r"(?i)([?&](?:key|token|api_key|apikey|access_token)=)[^&\s'\"]+"), r"\1<redacted>"),
+    (re.compile(r"(?i)(\bhttps?://)[^/\s'\"@]+@"), r"\1<redacted>@"),
 ]
 # Absolute paths (POSIX and Windows) are replaced so logs never reveal the machine layout.
 _PATH_PATTERNS: list[tuple[re.Pattern, str]] = [
-    (re.compile(r"(?<![\w.])/(?:home|Users|root|tmp|var|etc|opt|srv|mnt|media|private)/[^\s'\"]*"), "<path>"),
+    (re.compile(r"(?<![\w.])/(?:home|Users|root|tmp|var|etc|opt|srv|mnt|media|private|usr|app|workspaces?)/[^\s'\"]*"), "<path>"),
     (re.compile(r"\b[A-Za-z]:\\[^\s'\"]*"), "<path>"),
 ]
 
@@ -118,7 +121,8 @@ class _RedactingFilter(logging.Filter):
             message = record.getMessage()
         except Exception:  # a malformed format string must not leak its arguments
             message = "<unformattable log message>"
-        record.msg = redact(message)
+        # One record is one line: model-controlled text must not forge log lines.
+        record.msg = redact(message).replace("\r", "\\r").replace("\n", "\\n")
         record.args = ()
         record.exc_info = None
         record.exc_text = None
@@ -134,10 +138,14 @@ def get_logger(name: str) -> logging.Logger:
     return logging.getLogger(f"{_APP_LOGGER}.{name}")
 
 
+_URL_IN_TEXT = re.compile(r"(?i)\b(https?://[^/\s'\"?#]+)[^\s'\"]*")
+
+
 def safe_error(exc: BaseException) -> str:
     """Exception class name only. At DEBUG, also the redacted, truncated message."""
     if logging.getLogger(_APP_LOGGER).isEnabledFor(logging.DEBUG):
-        return f"{type(exc).__name__}: {redact(str(exc))}"
+        detail = _URL_IN_TEXT.sub(r"\1/…", str(exc))  # never a full URL
+        return f"{type(exc).__name__}: {redact(detail)}"
     return type(exc).__name__
 
 

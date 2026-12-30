@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Research Assistant: how it works</title>
+<style>
+  :root {
+    --ink: #1d2530; --muted: #5b6675; --line: #d8dee8; --bg: #f7f8fa; --card: #ffffff;
+    --blue: #2f6fdb; --blue-soft: #e8f0fd; --green: #1f8a5b; --green-soft: #e6f5ee;
+    --amber: #b7791f; --amber-soft: #fdf3e1; --red: #c2413b; --red-soft: #fbeae9;
+    --violet: #6b4fd1; --violet-soft: #eeeafc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ink: #e6ebf2; --muted: #9aa6b6; --line: #2e3744; --bg: #12161c; --card: #1a2029;
+      --blue: #6b9cf0; --blue-soft: #1e2b44; --green: #4fbf8a; --green-soft: #173329;
+      --amber: #e0a84b; --amber-soft: #3a2e17; --red: #ef7a72; --red-soft: #3b1f1d;
+      --violet: #a48bf0; --violet-soft: #2a2544;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--ink); }
+  main { max-width: 1120px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 28px; margin: 0 0 6px; }
+  h2 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+            padding: 22px 24px; margin: 0 0 22px; }
+  .hint { color: var(--muted); font-size: 14px; margin: 0 0 14px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 22px; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .stat b { display: block; font-size: 26px; }
+  .stat span { color: var(--muted); font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .03em; }
+  code { font: 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--bg);
+         border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
+  .tag { display: inline-block; font-size: 12px; font-weight: 600; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
+  .t-ok { background: var(--green-soft); color: var(--green); }
+  .t-warn { background: var(--amber-soft); color: var(--amber); }
+  .t-bad { background: var(--red-soft); color: var(--red); }
+  .t-info { background: var(--blue-soft); color: var(--blue); }
+  .t-loop { background: var(--violet-soft); color: var(--violet); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 760px) { .grid2 { grid-template-columns: 1fr; } }
+  svg { width: 100%; height: auto; display: block; }
+  svg text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; fill: var(--ink); }
+  .box { fill: var(--blue-soft); stroke: var(--blue); stroke-width: 1.5; }
+  .box-g { fill: var(--green-soft); stroke: var(--green); stroke-width: 1.5; }
+  .box-a { fill: var(--amber-soft); stroke: var(--amber); stroke-width: 1.5; }
+  .box-v { fill: var(--violet-soft); stroke: var(--violet); stroke-width: 1.5; }
+  .box-n { fill: var(--card); stroke: var(--line); stroke-width: 1.5; }
+  .lbl { font-size: 14px; font-weight: 700; }
+  .sm { font-size: 12px; fill: var(--muted); }
+  .arrow { stroke: var(--muted); stroke-width: 1.6; fill: none; marker-end: url(#ah); }
+  .arrow-dash { stroke: var(--muted); stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#ah); }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--muted); margin-top: 10px; }
+  .legend i { display: inline-block; width: 14px; height: 14px; border-radius: 4px; vertical-align: -2px; margin-right: 6px; border: 1.5px solid; }
+  /* stepper for loops */
+  .steps { list-style: none; margin: 0; padding: 0; }
+  .steps li { position: relative; padding: 10px 14px 10px 46px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px; background: var(--bg); }
+  .steps li::before { content: attr(data-n); position: absolute; left: 12px; top: 10px; width: 24px; height: 24px; border-radius: 50%;
+                      background: var(--blue); color: #fff; font-size: 13px; font-weight: 700; display: grid; place-items: center; }
+  .steps li.decide::before { background: var(--amber); }
+  .steps li.stop::before { background: var(--red); }
+  .steps li.done::before { background: var(--green); }
+  .steps li .yes { color: var(--green); font-weight: 600; }
+  .steps li .no { color: var(--red); font-weight: 600; }
+  .steps li .loopback { color: var(--violet); font-weight: 600; }
+  .bar { height: 10px; border-radius: 6px; background: var(--line); overflow: hidden; display: flex; margin: 6px 0 2px; }
+  .bar > div { height: 100%; }
+  ol.findings li, ul.plain li { margin-bottom: 8px; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>AI Research Assistant: how it works</h1>
+<p class="sub">Structure, tools, loops, guardrails and failure behaviour, from reading the code in <code>AI-research-Assistant/</code> (as of 30 Dec 2026). Line numbers point to the source.</p>
+
+<div class="stats">
+  <div class="stat"><b>3</b><span>graph nodes (researcher, RAG builder, reporter)</span></div>
+  <div class="stat"><b>8</b><span>tools in total (researcher sees 7, reporter sees 1)</span></div>
+  <div class="stat"><b>2</b><span>agent tool loops, both capped (8 and 5 rounds)</span></div>
+  <div class="stat"><b>4</b><span>attempts max per model call (1 + 3 retries)</span></div>
+  <div class="stat"><b>600 s</b><span>whole-run time budget</span></div>
+  <div class="stat"><b>~5,400</b><span>lines of Python in the app</span></div>
+  <div class="stat"><b>79</b><span>test functions in <code>tests/</code></span></div>
+</div>
+
+<!-- ───────────── 1. Architecture ───────────── -->
+<section>
+  <h2>1. Structure: what talks to what</h2>
+  <p class="hint">Solid arrows are the normal path. Dashed arrows are tool access. The edit path is separate: it runs on a finished report.</p>
+  <svg viewBox="0 0 1000 560" role="img" aria-label="Architecture diagram">
+    <defs>
+      <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#5b6675"/>
+      </marker>
+    </defs>
+
+    <!-- top row -->
+    <rect class="box-n" x="20" y="28" width="130" height="58" rx="10"/>
+    <text class="lbl" x="85" y="52" text-anchor="middle">You</text>
+    <text class="sm" x="85" y="70" text-anchor="middle">browser or terminal</text>
+
+    <rect class="box" x="200" y="28" width="210" height="58" rx="10"/>
+    <text class="lbl" x="305" y="52" text-anchor="middle">Web UI / CLI</text>
+    <text class="sm" x="305" y="70" text-anchor="middle">main.py (Streamlit, password gate)</text>
+
+    <rect class="box" x="460" y="28" width="230" height="58" rx="10"/>
+    <text class="lbl" x="575" y="52" text-anchor="middle">Job runner</text>
+    <text class="sm" x="575" y="70" text-anchor="middle">app/jobs.py, one thread per run</text>
+
+    <rect class="box" x="740" y="28" width="240" height="58" rx="10"/>
+    <text class="lbl" x="860" y="52" text-anchor="middle">Run guard</text>
+    <text class="sm" x="860" y="70" text-anchor="middle">config/runtime.py: 600 s, cancel flag</text>
+
+    <path class="arrow" d="M150 57 L200 57"/>
+    <path class="arrow" d="M410 57 L460 57"/>
+    <path class="arrow" d="M690 57 L740 57"/>
+
+    <!-- pipeline row -->
+    <path class="arrow" d="M575 86 L575 118 L140 118 L140 160"/>
+    <text class="sm" x="360" y="112" text-anchor="middle">starts the LangGraph pipeline</text>
+
+    <rect class="box-g" x="20" y="160" width="250" height="92" rx="12"/>
+    <text class="lbl" x="145" y="188" text-anchor="middle">1. Researcher agent</text>
+    <text class="sm" x="145" y="208" text-anchor="middle">LLM + 7 tools, up to 8 rounds</text>
+    <text class="sm" x="145" y="226" text-anchor="middle">up to 8 calls per round</text>
+
+    <rect class="box-a" x="365" y="160" width="210" height="92" rx="12"/>
+    <text class="lbl" x="470" y="188" text-anchor="middle">2. RAG builder</text>
+    <text class="sm" x="470" y="208" text-anchor="middle">dedupe, chunk, embed</text>
+    <text class="sm" x="470" y="226" text-anchor="middle">per-run ChromaDB (in memory)</text>
+
+    <rect class="box-g" x="700" y="160" width="280" height="92" rx="12"/>
+    <text class="lbl" x="840" y="188" text-anchor="middle">3. Reporter agent</text>
+    <text class="sm" x="840" y="208" text-anchor="middle">LLM + rag_retriever, up to 5 rounds</text>
+    <text class="sm" x="840" y="226" text-anchor="middle">then plain write, retry if unusable</text>
+
+    <path class="arrow" d="M270 206 L365 206"/>
+    <path class="arrow" d="M575 206 L700 206"/>
+    <text class="sm" x="317" y="198" text-anchor="middle">sources</text>
+    <text class="sm" x="637" y="198" text-anchor="middle">indexed</text>
+
+    <!-- tool boxes -->
+    <path class="arrow-dash" d="M145 252 L145 300"/>
+    <rect class="box-n" x="20" y="300" width="250" height="78" rx="10"/>
+    <text class="lbl" x="145" y="326" text-anchor="middle">Researcher tools</text>
+    <text class="sm" x="145" y="346" text-anchor="middle">Tavily*, Wikipedia, web_scraper,</text>
+    <text class="sm" x="145" y="362" text-anchor="middle">text_summarizer, arXiv, citation, Brave*</text>
+
+    <path class="arrow-dash" d="M840 252 L840 300"/>
+    <rect class="box-n" x="700" y="300" width="280" height="78" rx="10"/>
+    <text class="lbl" x="840" y="326" text-anchor="middle">Reporter tool</text>
+    <text class="sm" x="840" y="346" text-anchor="middle">rag_retriever (semantic search)</text>
+    <text class="sm" x="840" y="362" text-anchor="middle">only if sources were indexed</text>
+
+    <!-- output -->
+    <rect class="box-n" x="365" y="300" width="210" height="78" rx="10"/>
+    <text class="lbl" x="470" y="326" text-anchor="middle">Result</text>
+    <text class="sm" x="470" y="346" text-anchor="middle">output/*.md + sessions/history.db</text>
+    <text class="sm" x="470" y="362" text-anchor="middle">per-run index deleted when done</text>
+    <path class="arrow" d="M700 236 L575 340"/>
+
+    <!-- edit path -->
+    <text class="lbl" x="20" y="418">Edit path (chat box, after a report exists)</text>
+    <rect class="box" x="20" y="436" width="230" height="78" rx="12"/>
+    <text class="lbl" x="135" y="462" text-anchor="middle">Your instruction</text>
+    <text class="sm" x="135" y="482" text-anchor="middle">may contain up to 5 links</text>
+    <text class="sm" x="135" y="498" text-anchor="middle">(any extra links are skipped)</text>
+
+    <rect class="box-a" x="330" y="436" width="260" height="78" rx="12"/>
+    <text class="lbl" x="460" y="462" text-anchor="middle">report_editor.py</text>
+    <text class="sm" x="460" y="482" text-anchor="middle">fetch links (WebScraperTool)</text>
+    <text class="sm" x="460" y="498" text-anchor="middle">1 LLM call rewrites the whole report</text>
+
+    <rect class="box-g" x="670" y="436" width="310" height="78" rx="12"/>
+    <text class="lbl" x="825" y="462" text-anchor="middle">Check and save</text>
+    <text class="sm" x="825" y="482" text-anchor="middle">needs closing &lt;report&gt; tag, else nothing changes</text>
+    <text class="sm" x="825" y="498" text-anchor="middle">old version kept (last 20)</text>
+
+    <path class="arrow" d="M250 475 L330 475"/>
+    <path class="arrow" d="M590 475 L670 475"/>
+    <text class="sm" x="20" y="545">* Tavily needs TAVILY_API_KEY and Brave needs BRAVE_API_KEY. Without a key the tool is not offered to the model.</text>
+  </svg>
+  <div class="legend">
+    <span><i style="background:var(--blue-soft);border-color:var(--blue)"></i>entry or UI</span>
+    <span><i style="background:var(--green-soft);border-color:var(--green)"></i>LLM agent (loop)</span>
+    <span><i style="background:var(--amber-soft);border-color:var(--amber)"></i>deterministic step</span>
+    <span><i style="background:var(--card);border-color:var(--line)"></i>tools and data</span>
+  </div>
+</section>
+
+<section>
+  <h2>2. The three graph nodes</h2>
+  <p class="hint">Defined in <code>agents/research_graph.py</code>. The graph is linear: researcher, then RAG builder, then reporter, then END. There are no branches back.</p>
+  <table>
+    <tr><th>Node</th><th>Input</th><th>What it does</th><th>Output</th><th>If it cannot finish</th></tr>
+    <tr>
+      <td><b>Researcher</b><br><span class="muted small">line 160</span></td>
+      <td>Topic</td>
+      <td>Asks the LLM which tools to call. Runs them, feeds results back. Stops when the model replies with no tool call.</td>
+      <td><code>sources</code> (URL + text), tool results</td>
+      <td>Stops early and warns. Keeps what it has. Ends the whole run only if a provider failed <i>and</i> nothing was gathered.</td>
+    </tr>
+    <tr>
+      <td><b>RAG builder</b><br><span class="muted small">line 253</span></td>
+      <td><code>sources</code></td>
+      <td>Drops empty and duplicate sources (SHA-256 of the text). Chunks them (1000 chars, 150 overlap) and stores them in an in-memory ChromaDB.</td>
+      <td><code>indexed = True/False</code></td>
+      <td>If indexing fails (for example an embedding quota error), the reporter gets raw excerpts instead. Never ends the run.</td>
+    </tr>
+    <tr>
+      <td><b>Reporter</b><br><span class="muted small">line 408</span></td>
+      <td>Topic, sources, passages</td>
+      <td>Runs 4 retrieval queries against the index. Lets the LLM call <code>rag_retriever</code> up to 5 times. Then asks for the report, retrying once if the answer is unusable or cut off.</td>
+      <td>Markdown report, warnings</td>
+      <td>Falls back to source excerpts. With no sources and no report, the run fails with an error message.</td>
+    </tr>
+  </table>
+</section>
+
+<!-- ───────────── 3. Tools ───────────── -->
+<section>
+  <h2>3. Tools: all 8</h2>
+  <p class="hint">Each tool is a LangChain tool. A call that fails returns a <code>[Tool ERROR]</code> string to the model; it does not crash the run.</p>
+  <table>
+    <tr><th>Tool</th><th>Kind</th><th>Used by</th><th>Needs</th><th>Limits</th></tr>
+    <tr><td><code>tavily_search_results</code></td><td>Web search API</td><td>Researcher</td><td><span class="tag t-warn">TAVILY_API_KEY</span></td><td>5 results, 20 s web timeout, max 60 s per call</td></tr>
+    <tr><td><code>wikipedia</code></td><td>Wikipedia API</td><td>Researcher</td><td><span class="tag t-ok">no key</span></td><td>2 articles, 4000 chars</td></tr>
+    <tr><td><code>web_scraper</code></td><td>Custom: fetch a URL, strip HTML</td><td>Researcher, editor</td><td><span class="tag t-ok">no key</span></td><td>Public addresses only (SSRF guard), 2 MB cap, 5 redirects, 8000 chars</td></tr>
+    <tr><td><code>text_summarizer</code></td><td>Custom: LLM call inside a tool</td><td>Researcher</td><td><span class="tag t-ok">uses the same LLM</span></td><td>Input cut to 6000 chars, 90 s timeout</td></tr>
+    <tr><td><code>arxiv_search_mcp</code></td><td>Wrapper around the MCP server's <code>fetch_arxiv_papers</code></td><td>Researcher</td><td><span class="tag t-ok">no key</span></td><td>5 papers, runs in-process (not over the MCP protocol)</td></tr>
+    <tr><td><code>format_citation_mcp</code></td><td>Wrapper around <code>format_citation</code> (APA)</td><td>Researcher</td><td><span class="tag t-ok">no key</span></td><td>Needs JSON with title and authors</td></tr>
+    <tr><td><code>brave_search_remote_mcp</code></td><td>Brave Search REST API</td><td>Researcher</td><td><span class="tag t-warn">BRAVE_API_KEY</span></td><td>5 results, snippets cut to 500 chars</td></tr>
+    <tr><td><code>rag_retriever</code></td><td>Semantic search over the run's index</td><td>Reporter only</td><td><span class="tag t-info">embeddings</span></td><td>8 chunks per query (<code>MAX_RAG_CHUNKS</code>)</td></tr>
+  </table>
+  <p class="hint" style="margin-top:12px">The MCP server file (<code>mcp_server/research_mcp_server.py</code>) can also run as a standalone FastMCP stdio server for Claude Desktop. The app does not use it that way: it imports the functions directly.</p>
+</section>
+
+<!-- ───────────── 4. Loops ───────────── -->
+<section>
+  <h2>4. Loops: where the program repeats, and how each one ends</h2>
+  <p class="hint">Every loop has a fixed upper bound. No loop depends only on the model deciding to stop.</p>
+  <div class="grid2">
+    <div>
+      <p><span class="tag t-loop">LOOP A</span> <b>Researcher tool loop</b> (<code>research_graph.py:195</code>)</p>
+      <ol class="steps">
+        <li data-n="1">Model call with tools (timeout 90 s, up to 4 attempts).</li>
+        <li class="decide" data-n="2">Did the model ask for tools? <span class="no">No</span> → done, go to RAG builder.</li>
+        <li data-n="3"><b>Refuse bad calls</b> in <code>tool_loop.py</code>: unknown tool name, tool switched off, identical call seen before, or more than 8 calls this round.</li>
+        <li data-n="4">Run the rest in parallel (max 4 threads), each with its own timer.</li>
+        <li class="decide" data-n="5">Stuck? <span class="yes">Yes</span> → stop with warning "stuck repeating tool calls". Triggers: 3 rounds with nothing runnable, or every tool switched off.</li>
+        <li class="decide" data-n="6">Round count &lt; 8 and time left in the research share (60 % of 600 s = 360 s)? <span class="no">No</span> → stop with warning "step limit reached".</li>
+        <li data-n="7"><span class="loopback">↺ back to step 1</span></li>
+      </ol>
+    </div>
+    <div>
+      <p><span class="tag t-loop">LOOP B</span> <b>Reporter tool loop</b> (<code>research_graph.py:443</code>)</p>
+      <ol class="steps">
+        <li data-n="1">Model call with <code>rag_retriever</code> only (uses the reporter timeout, 180 s).</li>
+        <li class="decide" data-n="2">Tool calls requested? <span class="no">No</span> → keep the answer if it looks like a report.</li>
+        <li data-n="3">Run the calls through the same guards as LoopA. Save the results into the history.</li>
+        <li class="decide" data-n="4">Stuck? <span class="yes">Yes</span> → stop with warning.</li>
+        <li class="decide" data-n="5">Round count &lt; 5? <span class="no">No</span> → go on to the plain write.</li>
+        <li data-n="6"><span class="loopback">↺ back to step 1</span></li>
+      </ol>
+      <p><span class="tag t-loop">LOOP C</span> <b>Plain write</b> (<code>research_graph.py:461</code>): 2 attempts with no index, 1 attempt with index. Stops early if a usable report exists and is not cut off.</p>
+      <p><span class="tag t-loop">LOOP D</span> <b>Retry wrapper</b> (<code>config/runtime.py:227</code>): every model call goes through it.</p>
+      <ul class="plain small">
+        <li>Rate limit (429/402): 4 attempts total, wait 2 s, 4 s, 8 s (or <code>Retry-After</code>, capped at 30 s).</li>
+        <li>Timeout or 5xx/connection error: 4 attempts.</li>
+        <li>Unreadable reply (JSON or schema error): 2 attempts.</li>
+        <li>Bad key (401/403), bad request (other 4xx), unknown error: 1 attempt, no retry.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ───────────── 5. Guardrails ───────────── -->
+<section>
+  <h2>5. Guardrails: the safety layers</h2>
+  <p class="hint">Grouped by what they protect against. Values are the defaults; most can be changed in <code>.env</code>.</p>
+  <table>
+    <tr><th>Protects against</th><th>Guardrail</th><th>Value</th><th>Where</th></tr>
+    <tr><td rowspan="3"><b>Endless tool use</b></td><td>Research rounds</td><td>8 (<code>MAX_RESEARCH_ROUNDS</code>)</td><td class="small">research_graph.py:195</td></tr>
+    <tr><td>Report tool rounds</td><td>5 (<code>MAX_REPORT_ROUNDS</code>)</td><td class="small">research_graph.py:443</td></tr>
+    <tr><td>Calls per round</td><td>8; extra calls are dropped and the model is told</td><td class="small">tool_loop.py:28</td></tr>
+    <tr><td rowspan="3"><b>Repeating itself</b></td><td>Identical call (same tool, same args)</td><td>Refused, earlier result is reused</td><td class="small">tool_loop.py:146</td></tr>
+    <tr><td>Stalled rounds</td><td>3 in a row with nothing runnable = stuck</td><td class="small">tool_loop.py:30</td></tr>
+    <tr><td>Failing tools</td><td>Switched off after 3 failures</td><td class="small">tool_loop.py:29</td></tr>
+    <tr><td rowspan="3"><b>Hanging calls</b></td><td>Web tools</td><td>min(90 s, 3 × 20 s) = 60 s</td><td class="small">tool_loop.py:158</td></tr>
+    <tr><td>Model calls</td><td>90 s (research and summarizer), 180 s (report and edit)</td><td class="small">config/settings.py:48-49</td></tr>
+    <tr><td>Thread that timed out</td><td>Caller stops waiting. The thread itself cannot be killed and runs on until its own network timeout.</td><td class="small">config/runtime.py:122</td></tr>
+    <tr><td rowspan="2"><b>Running out of time</b></td><td>Whole run</td><td>600 s (<code>RUN_TIMEOUT</code>)</td><td class="small">config/settings.py:51</td></tr>
+    <tr><td>Time split</td><td>Research 60 %, indexing 15 %, report gets the rest</td><td class="small">research_graph.py:49-50</td></tr>
+    <tr><td rowspan="2"><b>Provider problems</b></td><td>Retries with backoff</td><td>Max 4 attempts (see Loop D)</td><td class="small">config/runtime.py:28-30</td></tr>
+    <tr><td>Quota or bad key</td><td>Ends the run at once, even if sources exist</td><td class="small">research_graph.py:54</td></tr>
+    <tr><td rowspan="2"><b>Bad output</b></td><td>Report too short or chatter</td><td>Needs 600+ chars, or 30+ chars with a heading</td><td class="small">research_graph.py:388</td></tr>
+    <tr><td>Cut-off output</td><td>Detected by finish reason; one retry, else warning added</td><td class="small">research_graph.py:395, 478</td></tr>
+    <tr><td><b>Prompt injection</b></td><td>Web text is wrapped in random tags and marked as data</td><td>Tag name is random per call</td><td class="small">agents/sources.py:20, 38</td></tr>
+    <tr><td><b>Unsafe URLs</b></td><td>Public addresses only, HTTPS for trusted hosts, size cap</td><td>2 MB, 5 redirects</td><td class="small">tools/safe_http.py:37, 170</td></tr>
+    <tr><td><b>Data leaks between runs</b></td><td>Private vector collection per run, deleted when the run ends</td><td>Per run</td><td class="small">rag/retriever.py:68-82</td></tr>
+    <tr><td><b>Brute-force password</b></td><td>2 s delay on a wrong password; one guess per client at a time</td><td>2 s</td><td class="small">app/auth.py:22</td></tr>
+    <tr><td><b>Two edits at once</b></td><td>One edit per chat at a time, across tabs</td><td>1</td><td class="small">app/jobs.py:114</td></tr>
+    <tr><td><b>Edit cannot ruin the report</b></td><td>Needs closing <code>&lt;report&gt;</code> tag, else the old report stays</td><td>Old version kept</td><td class="small">agents/report_editor.py:75</td></tr>
+    <tr><td><b>Fake links</b></td><td>URLs in the report not seen in the sources cause a warning</td><td>Warning only</td><td class="small">research_graph.py:489</td></tr>
+  </table>
+</section>
+
+<!-- ───────────── 6. Stuck scenarios ───────────── -->
+<section>
+  <h2>6. What happens if something gets stuck</h2>
+  <p class="hint">What the user sees in each case. "Ends" means the run stops; "continues" means it still produces a report.</p>
+  <table>
+    <tr><th>Situation</th><th>What the program does</th><th>What the user gets</th><th>Outcome</th></tr>
+    <tr><td>Model keeps asking for tools</td><td>Hits the 8-round limit (researcher) or 5 (reporter)</td><td>Report from what was gathered, with a warning</td><td><span class="tag t-warn">continues</span></td></tr>
+    <tr><td>Model repeats the same call</td><td>Refused, earlier result reused. 3 stalled rounds stop the agent.</td><td>Warning "stuck repeating tool calls"</td><td><span class="tag t-warn">continues</span></td></tr>
+    <tr><td>One search tool keeps failing</td><td>Switched off after 3 failures. Model is told not to call it again.</td><td>Warning "some research tools failed"</td><td><span class="tag t-warn">continues</span></td></tr>
+    <tr><td>Every tool fails (no sources at all)</td><td>Researcher stops. Reporter writes from general knowledge.</td><td>Warning "No sources could be retrieved", no citations</td><td><span class="tag t-warn">continues, unsourced</span></td></tr>
+    <tr><td>Web page or search hangs</td><td>Caller gives up after 60 s and records a tool error</td><td>Nothing, the agent just tries something else</td><td><span class="tag t-ok">continues</span></td></tr>
+    <tr><td>Model provider hangs</td><td>Each attempt times out at 90 s or 180 s; up to 4 attempts</td><td>"Provider did not respond in time"</td><td><span class="tag t-bad">ends if nothing gathered</span></td></tr>
+    <tr><td>Rate limit (429) keeps coming</td><td>4 attempts, 2 s / 4 s / 8 s waits. Ends the run even if sources were already gathered.</td><td>"Rate limit or quota exceeded" (seen 3 times in the log)</td><td><span class="tag t-bad">ends</span></td></tr>
+    <tr><td>Bad key or bad request (400, 401, 403)</td><td>No retry</td><td>Clear error message at once</td><td><span class="tag t-bad">ends</span></td></tr>
+    <tr><td>Whole run passes 600 s</td><td>Research stops early; report gets the leftover time</td><td>Report if time allowed; otherwise excerpts or an error</td><td><span class="tag t-warn">continues or ends</span></td></tr>
+    <tr><td>Model answer cut off by length</td><td>One retry for a complete answer</td><td>Report plus "may be cut off" warning</td><td><span class="tag t-warn">continues</span></td></tr>
+    <tr><td>Report model writes chatter ("I saved it")</td><td>Rejected. One more try.</td><td>Excerpts if the retry also fails</td><td><span class="tag t-warn">continues</span></td></tr>
+    <tr><td>User presses Cancel</td><td>Cancel flag checked every 50 ms; the job's result is discarded</td><td>"Research cancelled."</td><td><span class="tag t-info">stops</span></td></tr>
+    <tr><td>Browser tab closed or page refreshed</td><td>Job thread keeps running and saves its own result</td><td>Chat appears when you return</td><td><span class="tag t-ok">continues</span></td></tr>
+    <tr><td>Server restarted mid-run</td><td>In-memory job registry is lost</td><td>Run is gone (README says so)</td><td><span class="tag t-bad">lost</span></td></tr>
+  </table>
+  <p class="hint" style="margin-top:12px">Every loop is bounded, so no case in this table can loop forever. The worst case is a long wait, and it is capped by the 600 s run budget.</p>
+</section>
+
+<!-- ───────────── 7. Real runs ───────────── -->
+<section>
+  <h2>7. What actually happened: the 8 runs in <code>logs/app.log</code></h2>
+  <p class="hint">Taken from the local log of 30 Dec 2026. These show how the guards behaved in practice, not a benchmark.</p>
+  <table>
+    <tr><th>Time</th><th>Provider / model</th><th>Result</th><th>Duration</th><th>What the log shows</th></tr>
+    <tr><td>10:59</td><td>OpenRouter, gemma free</td><td><span class="tag t-bad">failed</span></td><td>19 s</td><td>429 three times, then QuotaError</td></tr>
+    <tr><td>11:30</td><td>OpenRouter, particle free</td><td><span class="tag t-bad">failed</span></td><td>62 s</td><td>Tavily failed 3 times, arXiv and most page reads worked, then a 429 quota error ended the run even though sources had been gathered</td></tr>
+    <tr><td>11:35</td><td>OpenRouter, gemma free</td><td><span class="tag t-bad">failed</span></td><td>17 s</td><td>429 three times, then QuotaError</td></tr>
+    <tr><td>12:02</td><td>Gemini, model "Gemini 2.5 Flash-Lite"</td><td><span class="tag t-bad">failed</span></td><td>2 s</td><td>HTTP 400 rejected on the first call</td></tr>
+    <tr><td>14:56</td><td>Gemini, model "Gemini 2.5 Flash-Lite"</td><td><span class="tag t-bad">failed</span></td><td>9 s</td><td>HTTP 400 rejected again</td></tr>
+    <tr><td>15:11</td><td>Gemini, gemini-2.5-flash-lite</td><td><span class="tag t-warn">done, 2 warnings</span></td><td>17.5 s</td><td>Tavily failed 3 times, 0 sources indexed, report from general knowledge</td></tr>
+    <tr><td>16:33</td><td>Gemini, gemini-2.5-flash-lite</td><td><span class="tag t-warn">done, 3 warnings</span></td><td>11 s</td><td>Tavily failed on every call, 0 sources indexed</td></tr>
+    <tr><td>16:34</td><td>Gemini, gemini-2.5-flash-lite</td><td><span class="tag t-ok">done, 0 warnings</span></td><td>20 s</td><td>Tavily worked on its one call, 5 documents indexed into 8 chunks, report written from them</td></tr>
+  </table>
+  <p style="margin-top:14px"><b>Summary of the 8 runs:</b> 5 failed, 3 finished. Of the 3 that finished, 2 had no sources at all. The most common cause of failure was the provider's rate limit (3 runs). The next most common was a bad model name (2 runs).</p>
+  <div class="bar" title="8 runs">
+    <div style="width:37.5%;background:var(--red)"></div>
+    <div style="width:25%;background:var(--violet)"></div>
+    <div style="width:25%;background:var(--amber)"></div>
+    <div style="width:12.5%;background:var(--green)"></div>
+  </div>
+  <p class="small muted">Red: failed on rate limit (3). Violet: failed on bad model name (2). Amber: finished with no sources (2). Green: finished with sources (1).</p>
+</section>
+
+<!-- ───────────── 8. Weak spots ───────────── -->
+<section>
+  <h2>8. Weak spots I found while reading</h2>
+  <p class="hint">Things to check or fix. Ordered by how much they matter in practice.</p>
+  <ol class="findings">
+    <li><b>Display name may be sent as the model ID.</b> The two failed Gemini runs logged <code>model=Gemini 2.5 Flash-Lite</code> (with spaces), while the working runs logged <code>gemini-2.5-flash-lite</code>. That is the likely cause of the HTTP 400 errors. I have not reproduced it, so check how the UI picks the model name in <code>main.py</code> and <code>config/llm.py</code>.</li>
+    <li><b>Research can run without sources and still produce a report.</b> The design is deliberate, but the report is then unsourced. The "No sources" warning is the only sign. Two of the three finished runs were like this.</li>
+    <li><b>Time limit does not apply to research with no sources yet.</b> <code>research_graph.py:202-203</code> skips the research share in that case, so the researcher can use up the whole 600 s run budget.</li>
+    <li><b>Hung threads are never killed.</b> <code>config/runtime.py:122</code>: when a call times out, its thread keeps running until its own network timeout. Under heavy use these threads can pile up and keep spending tokens.</li>
+    <li><b>Dead guard.</b> <code>research_graph.py:154</code> filters out a tool named <code>save_report</code>. No such tool exists, so the filter does nothing. Harmless, but misleading.</li>
+    <li><b>Job state lives in memory.</b> A server restart loses any run in progress (the README says so). Reports already saved to <code>output/</code> and <code>sessions/history.db</code> survive.</li>
+    <li><b>The project's own audit says "not ready" for shared use.</b> <code>audit/EXECUTIVE_SUMMARY.md</code> lists 48 problems (1 critical, 12 high for shared use), mainly the missing login and the risk of losing work. A <code>remediation/</code> folder exists, but I did not check how much of that plan was carried out.</li>
+    <li><b>Secrets sit in the project folder.</b> <code>.env</code> holds API keys. It is git-ignored, which is good. I did not open its values.</li>
+  </ol>
+</section>
+
+<p class="small muted">Generated from a reading of the source files. Nothing was run during this analysis, and no live API calls were made.</p>
+
+</main>
+</body>
+</html>

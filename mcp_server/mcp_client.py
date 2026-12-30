@@ -1,28 +1,27 @@
 """
 mcp_server/mcp_client.py
 ─────────────────────────
-Bridges LangChain agents with MCP servers:
+LangChain tools for the research agent. No MCP protocol connection is made here:
 
-  1. LOCAL MCP  – our custom ResearchAssistantMCP (stdio transport)
-  2. REMOTE MCP – Brave Search MCP over SSE/HTTP (demonstrates remote MCP usage)
+  1. The arXiv and citation tools call the functions of our MCP server module
+     (research_mcp_server.py) directly, in this process.
+  2. The Brave search tool calls the Brave Search REST API over HTTPS.
 
-The functions here return LangChain-compatible Tool objects so they can be
-dropped straight into any LangGraph agent node.
+The "mcp" in the tool names is historical. To use the server over MCP (stdio),
+run research_mcp_server.py from an MCP client; see stdio_client_spike.py.
 """
 
 from __future__ import annotations
 
 import json
-import subprocess
-import sys
-from typing import Any
-
 import time
+from typing import Any
 
 from langchain.tools import tool
 
 from config import settings
 from config.logging_setup import get_logger, safe_error
+from tools.safe_http import FetchError, fetch, web_timeout
 
 log = get_logger("mcp")
 
@@ -31,54 +30,47 @@ log = get_logger("mcp")
 
 def _call_local_mcp_tool(tool_name: str, arguments: dict[str, Any]) -> str:
     """
-    Calls a local MCP server tool.
+    Calls one of the MCP server's tool functions in this process.
 
-    FastMCP v3 runs a persistent async server process (not a one-shot subprocess),
-    so we import the tool functions directly from the server module.
-    In a production setup, you would connect via:
-      - stdio transport: MCP SDK ClientSession over a persistent subprocess
-      - SSE/HTTP transport: httpx client connecting to a running FastMCP server
-
-    The MCP server module (research_mcp_server.py) is kept as a fully-compliant
-    FastMCP server to demonstrate the MCP protocol and enable Claude Desktop integration.
+    The server is not started and nothing is sent over MCP: the module is imported
+    and its function called like any other.
     """
     try:
-        # Import the decorated tool functions from our MCP server module
-        import importlib.util
-        import os
+        # Imported on first use: it pulls in FastMCP.
+        from fastmcp.exceptions import ToolError
 
-        # Resolve the server path relative to the project root
-        server_path = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)),
-            "research_mcp_server.py",
-        )
-        spec = importlib.util.spec_from_file_location("research_mcp_server", server_path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-
-        # Dispatch to the correct function
-        if tool_name == "fetch_arxiv_papers":
-            return module.fetch_arxiv_papers(**arguments)
-        elif tool_name == "format_citation":
-            return module.format_citation(**arguments)
-        else:
-            log.warning("local mcp unknown tool=%s", tool_name)
-            return f"[MCP ERROR] Unknown tool: {tool_name}"
+        from mcp_server import research_mcp_server as server
     except Exception as exc:
         log.warning("local mcp tool=%s failed: %s", tool_name, safe_error(exc))
+        return "[MCP ERROR] The local MCP server could not be loaded."
+
+    functions = {
+        "fetch_arxiv_papers": server.fetch_arxiv_papers,
+        "format_citation": server.format_citation,
+    }
+    if tool_name not in functions:
+        log.warning("local mcp unknown tool=%s", tool_name)
+        return f"[MCP ERROR] Unknown tool: {tool_name}"
+    try:
+        return functions[tool_name](**arguments)
+    except ToolError as exc:  # raised by the server with a message that is safe to show
+        log.warning("local mcp tool=%s failed: %s", tool_name, safe_error(exc))
         return f"[MCP ERROR] {exc}"
+    except Exception as exc:
+        log.warning("local mcp tool=%s failed: %s", tool_name, safe_error(exc))
+        return f"[MCP ERROR] {tool_name} failed ({type(exc).__name__})."
 
 
-# ── Local MCP: ArXiv search tool ──────────────────────────────────────────────
+# ── arXiv and citation tools ───────────────────────────────────────────────────
 
 def get_local_mcp_tools() -> list[tool]:
     """
-    Returns LangChain Tool wrappers around our local MCP server's tools.
-    This lets a LangGraph agent call our custom MCP server just like any tool.
+    Returns LangChain Tool wrappers around the functions that the MCP server
+    also exposes.
     """
 
     def arxiv_search(query: str) -> str:
-        """Search ArXiv via our local MCP server."""
+        """Search arXiv with the MCP server's function."""
         started = time.perf_counter()
         result = _call_local_mcp_tool(
             "fetch_arxiv_papers",
@@ -89,19 +81,24 @@ def get_local_mcp_tools() -> list[tool]:
         return result
 
     def format_citation(paper_json: str) -> str:
-        """Format a citation via our local MCP server. Input: JSON with title/authors/year/url."""
+        """Format a citation. Input: JSON with title/authors/year/url."""
+        usage = "Provide a JSON object: {title, authors, year, url}"
         try:
             data = json.loads(paper_json)
-            return _call_local_mcp_tool("format_citation", data)
         except json.JSONDecodeError:
-            return "[Citation Tool] Invalid JSON input. Provide: {title, authors, year, url}"
+            return f"[Citation ERROR] Invalid JSON input. {usage}"
+        if not isinstance(data, dict) or "title" not in data or "authors" not in data:
+            return f"[Citation ERROR] title and authors are required. {usage}"
+        # An arXiv record carries extra fields (abstract, ...); pass only the known ones.
+        known = ("title", "authors", "year", "url", "journal", "published")
+        return _call_local_mcp_tool("format_citation", {k: data[k] for k in known if k in data})
 
     return [
         tool(
             "arxiv_search_mcp",
             arxiv_search,
             description=(
-                "Search ArXiv for recent academic papers using our local MCP server. "
+                "Search ArXiv for academic papers, most relevant first. "
                 "Input: a search query string. Returns titles, abstracts, and URLs."
             ),
         ),
@@ -109,7 +106,7 @@ def get_local_mcp_tools() -> list[tool]:
             "format_citation_mcp",
             format_citation,
             description=(
-                "Format a paper into APA citation style using our local MCP server. "
+                "Format a paper into APA citation style. "
                 "Input: JSON string with keys: title (str), authors (list), year (str), url (str)."
             ),
         ),
@@ -117,80 +114,59 @@ def get_local_mcp_tools() -> list[tool]:
 
 
 
-# ── Remote MCP: Brave Search (SSE transport) ──────────────────────────────────
+# ── Brave web search (REST API) ───────────────────────────────────────────────
 
 def get_remote_mcp_tools() -> list[tool]:
     """
-    Demonstrates connecting to a REMOTE MCP server.
+    Returns the Brave web search tool, which calls the Brave Search REST API.
 
-    In production this uses httpx + SSE to connect to a hosted MCP endpoint.
-    For portability, we implement a REST fallback using Brave Search API directly
-    (same endpoint the Brave MCP server exposes) so the project works without
-    running a separate SSE server.
-
-    This shows you understand:
-      - Remote MCP server architecture (SSE/HTTP transport)
-      - How to connect to third-party MCP servers
+    Returns an empty list without BRAVE_API_KEY, so the model is never offered a
+    search tool that cannot work.
     """
-    import httpx
-
     if not settings.BRAVE_API_KEY:
         log.info("brave search disabled: BRAVE_API_KEY not set")
+        return []
 
     def brave_web_search(query: str) -> str:
-        """
-        Calls Brave Search API — the same endpoint exposed by the official
-        Brave Search MCP server (https://github.com/modelcontextprotocol/servers).
-
-        In a full setup, replace this with an SSE MCP client connecting to:
-          npx @modelcontextprotocol/server-brave-search
-        """
-        if not settings.BRAVE_API_KEY:
-            return (
-                "[Brave MCP] BRAVE_API_KEY not set. "
-                "Add it to .env to enable remote MCP search. "
-                "Get a free key at https://brave.com/search/api/"
-            )
-
+        """Search the web with the Brave Search API."""
         started = time.perf_counter()
         try:
-            with httpx.Client(timeout=10) as client:
-                response = client.get(
-                    "https://api.search.brave.com/res/v1/web/search",
-                    headers={
-                        "Accept": "application/json",
-                        "X-Subscription-Token": settings.BRAVE_API_KEY,
-                    },
-                    params={"q": query, "count": 5},
-                )
-                response.raise_for_status()
-                data = response.json()
+            response = fetch(
+                "https://api.search.brave.com/res/v1/web/search",
+                timeout=web_timeout(),
+                headers={
+                    "Accept": "application/json",
+                    "X-Subscription-Token": settings.BRAVE_API_KEY,
+                },
+                params={"q": query[:400], "count": 5},
+                public_only=False,
+            )
+            data = response.json()
 
-                results = data.get("web", {}).get("results", [])
-                log.info("brave query_chars=%d status=%s results=%d in %.2fs",
-                         len(query), response.status_code, len(results),
-                         time.perf_counter() - started)
-                formatted = []
-                for r in results:
-                    formatted.append(
-                        f"**{r.get('title')}**\n"
-                        f"URL: {r.get('url')}\n"
-                        f"Snippet: {r.get('description', 'N/A')}\n"
-                    )
-                return "\n---\n".join(formatted) if formatted else "No results found."
+            results = (data.get("web") or {}).get("results") or []
+            log.info("brave query_chars=%d status=%s results=%d in %.2fs",
+                     len(query), response.status, len(results),
+                     time.perf_counter() - started)
+            formatted = []
+            for r in results[:5]:
+                formatted.append(
+                    f"**{str(r.get('title') or '')[:200]}**\n"
+                    f"URL: {r.get('url') or ''}\n"
+                    f"Snippet: {str(r.get('description') or 'N/A')[:500]}\n"
+                )
+            return "\n---\n".join(formatted) if formatted else "No results found."
 
         except Exception as exc:
-            status = getattr(getattr(exc, "response", None), "status_code", None)
-            log.warning("brave query_chars=%d failed status=%s error=%s",
-                        len(query), status or "-", safe_error(exc))
-            return f"[Brave MCP ERROR] {exc}"
+            reason = str(exc) if isinstance(exc, FetchError) else "unexpected response"
+            log.warning("brave query_chars=%d failed error=%s", len(query), safe_error(exc))
+            return f"[Brave MCP ERROR] Search failed: {reason}"
 
     return [
         tool(
             "brave_search_remote_mcp",
             brave_web_search,
             description=(
-                "Search the web using Brave Search via Remote MCP server. "
+                "Search the web using Brave Search. "
                 "Returns diverse web results complementing Tavily. "
                 "Use for broad research queries."
             ),
@@ -199,5 +175,5 @@ def get_remote_mcp_tools() -> list[tool]:
 
 
 def get_all_mcp_tools() -> list[tool]:
-    """Returns all MCP tools (local + remote) combined."""
+    """Returns the arXiv, citation and Brave search tools."""
     return get_local_mcp_tools() + get_remote_mcp_tools()

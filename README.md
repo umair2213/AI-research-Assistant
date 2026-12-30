@@ -1,6 +1,6 @@
 # AI Research Assistant
 
-> A production-grade **multi-agent AI system** that autonomously researches any topic, retrieves academic papers, and generates comprehensive structured reports — powered by **LangGraph**, **LangChain**, **RAG**, custom tools, and **MCP servers**. Featuring a beautiful, real-time **Streamlit Web UI** for live agent activity tracking.
+> A **multi-agent AI system** that autonomously researches any topic, retrieves academic papers, and generates comprehensive structured reports — powered by **LangGraph**, **LangChain**, **RAG**, custom tools, and **MCP servers**. Featuring a beautiful, real-time **Streamlit Web UI** for live agent activity tracking.
 
 ---
 
@@ -8,51 +8,30 @@
 
 | Skill                 | Implementation                                                                |
 | --------------------- | ----------------------------------------------------------------------------- |
-| **LangGraph**         | Multi-node StateGraph with conditional routing between 4 specialised agents   |
-| **LangChain**         | Tool binding, prompt templates, output parsers, chat models                   |
-| **RAG Pipeline**      | OpenRouter-compatible embeddings → ChromaDB vector store → semantic retrieval |
-| **Custom Tools**      | 3 custom `BaseTool` subclasses (WebScraper, Summarizer, ReportSaver)          |
-| **Built-in Tools**    | Tavily real-time search,  lookup                                     |
-| **Custom MCP Server** | FastMCP server exposing ArXiv search + APA citation formatter                 |
-| **Remote MCP Server** | Brave Search API via remote MCP (HTTP/SSE transport)                          |
-| **Agentic Patterns**  | ReAct loop, tool-use cycles, supervisor routing, state management             |
+| **LangGraph**         | StateGraph: researcher, RAG builder, reporter, with bounded tool loops        |
+| **LangChain**         | Tool binding, chat models                                                     |
+| **RAG Pipeline**      | Embeddings → per-run in-memory ChromaDB collection → semantic retrieval       |
+| **Custom Tools**      | `web_scraper`, `text_summarizer`, `rag_retriever`                             |
+| **Search Tools**      | Tavily (with key), Wikipedia, ArXiv, Brave (with key)                         |
+| **MCP Server**        | FastMCP server exposing ArXiv search and a citation formatter                 |
+| **Agentic Patterns**  | ReAct loop, tool-use cycles, state management                                 |
 
 ---
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│                    LangGraph StateGraph                  │
-│                                                         │
-│  ┌──────────┐   ┌────────────┐   ┌──────────────────┐  │
-│  │Supervisor│──▶│ Researcher │──▶│   RAG Builder    │  │
-│  │ (router) │   │ (ReAct     │   │ (ChromaDB ingest)│  │
-│  └──────────┘   │  loop)     │   └────────┬─────────┘  │
-│                 └────────────┘            │             │
-│                      │                   ▼             │
-│                      │            ┌──────────────┐     │
-│                      │            │   Reporter   │──▶ END
-│                 ┌────┴────┐       │ (RAG + write)│     │
-│                 │  Tool   │       └──────────────┘     │
-│                 │Executor │                             │
-│                 └─────────┘                             │
-└─────────────────────────────────────────────────────────┘
-
-Tool Ecosystem:
-├── Built-in Tools (LangChain)
-│   ├── TavilySearchResults  — real-time web search
-│   └── QueryRun    — encyclopaedic lookups
-├── Custom Tools (tools/)
-│   ├── WebScraperTool       — fetches & cleans web pages
-│   ├── TextSummarizerTool   — LLM-powered summarisation
-│   └── SaveReportTool       — writes report to disk
-├── RAG Tool (rag/)
-│   └── RAGRetrieverTool     — semantic vector search
-└── MCP Tools (mcp_server/)
-    ├── LOCAL  MCP Server    — ArXiv search + APA citations
-    └── REMOTE MCP Server    — Brave Search (HTTP/SSE)
+Researcher (LLM + read-only tools) ⇄ tool loop
+        │
+        ▼
+RAG Builder (successful sources only, with URLs)
+        │
+        ▼
+Reporter (LLM + rag_retriever) ──▶ report, saved by the app to ./output/
 ```
+
+The app calls the MCP server's functions directly; it does not connect over the MCP protocol.
+Brave Search is a plain HTTPS request. The server file itself is a standard MCP server.
 
 ---
 
@@ -60,23 +39,46 @@ Tool Ecosystem:
 
 ### 1. Clone & Install
 
-```bash
-git clone https://github.com/yourusername/ai-research-assistant.git
-cd ai-research-assistant
-pip install -r requirements.txt
-```
-
-### 2. Configure API Keys
+Python 3.11 or newer.
 
 ```bash
-cp .env.example .env
-# Edit .env and add your API keys:
-# - OPENROUTER_API_KEY    (preferred for OpenRouter models)
-# - OPENAI_API_KEY        (optional compatibility fallback)
-# - TAVILY_API_KEY        (free at tavily.com — highly recommended)
-# - LANGCHAIN_API_KEY     (optional, for LangSmith tracing & observability)
-# - BRAVE_API_KEY         (free at brave.com/search/api — optional, for remote MCP)
+git clone https://github.com/umair2213/AI-research-Assistant.git
+cd AI-research-Assistant
+pip install -r requirements.lock      # tested versions; requirements.txt lists direct dependencies
 ```
+
+### 2. Configure
+
+Create a `.env` file in the project folder:
+
+```bash
+# One LLM key is required
+OPENROUTER_API_KEY=      # or OPENAI_API_KEY / GEMINI_API_KEY / ANTHROPIC_API_KEY
+LLM_PROVIDER=            # optional: openrouter, openai, gemini, anthropic
+LLM_MODEL=               # optional
+EMBEDDING_MODEL=         # optional, only with LLM_PROVIDER
+
+TAVILY_API_KEY=          # optional web search (tavily.com)
+BRAVE_API_KEY=           # optional web search
+
+APP_PASSWORD=            # optional password for the web UI
+LANGCHAIN_TRACING_V2=false   # true + LANGCHAIN_API_KEY sends prompts and outputs to LangSmith
+
+LOG_LEVEL=INFO
+LOG_TO_FILE=true
+
+# Limits (defaults shown)
+LLM_TIMEOUT=90
+REPORT_TIMEOUT=180
+WEB_TIMEOUT=20
+RUN_TIMEOUT=600
+MAX_RESEARCH_ROUNDS=8
+MAX_REPORT_ROUNDS=5
+MAX_SEARCH_RESULTS=5
+MAX_RAG_CHUNKS=8
+```
+
+Free models are often rate limited. A request is retried 3 times, then the run stops with a message.
 
 ### 3. Run a Research Query
 
@@ -92,6 +94,16 @@ python main.py "LangGraph multi-agent systems"
 python main.py --topic "Retrieval-Augmented Generation vs fine-tuning"
 ```
 
+### Access and data
+
+- The web UI listens on `127.0.0.1` only. To share it, set `APP_PASSWORD` first, then run
+  `streamlit run main.py --server.address 0.0.0.0`. There are no user accounts: everyone with the
+  password sees all saved chats.
+- Saved chats are in `sessions/history.db` (an older `history.json` is imported once). Reports are in `output/`.
+- "Delete all chats" removes the chats and their report files.
+- A research run survives a page refresh, but not a server restart.
+- The web scraper refuses private and local addresses and does not use HTTP proxies.
+
 ### 4. Run the MCP Server Standalone
 
 ```bash
@@ -104,43 +116,14 @@ python mcp_server/research_mcp_server.py
 ## Project Structure
 
 ```
-ai-research-assistant/
-├── main.py                          # Streamlit Web UI & CLI entry point
-├── requirements.txt
-├── .env.example
-│
-├── config/
-│   └── settings.py                  # Centralised config from .env
-│
-├── agents/
-│   └── research_graph.py            # LangGraph StateGraph (core)
-│       ├── ResearchState            # Shared state TypedDict
-│       ├── supervisor_node()        # Orchestration & routing
-│       ├── researcher_node()        # ReAct agent with all tools
-│       ├── rag_builder_node()       # ChromaDB ingestion
-│       └── reporter_node()          # RAG-grounded report writer
-│
-├── tools/
-│   ├── custom_tools.py              # Custom LangChain BaseTool subclasses
-│   │   ├── WebScraperTool           # Fetches & cleans web pages
-│   │   ├── TextSummarizerTool       # LLM summarisation tool
-│   │   └── SaveReportTool           # Saves report to disk
-│   └── builtin_tools.py             # Tavily + 
-│
-├── rag/
-│   └── retriever.py                 # Full RAG pipeline
-│       ├── DocumentIngester         # Chunking → ChromaDB
-│       └── RAGRetrieverTool         # Semantic search tool
-│
-├── mcp_server/
-│   ├── research_mcp_server.py       # Custom FastMCP server
-│   │   ├── fetch_arxiv_papers()     # ArXiv academic search
-│   │   └── format_citation()        # APA citation formatter
-│   └── mcp_client.py                # MCP ↔ LangChain bridge
-│       ├── get_local_mcp_tools()    # Connects to local MCP server
-│       └── get_remote_mcp_tools()   # Connects to Brave Search MCP
-│
-└── output/                          # Generated reports (auto-created)
+main.py                  Streamlit UI and CLI
+app/                     background jobs, password gate, safe rendering
+storage/history.py       saved chats (SQLite)
+agents/                  research graph, tool loop, source collection, report editor
+config/                  providers, settings, retries and time limits, errors, logging
+rag/retriever.py         chunking and per-run vector collection
+tools/                   web, search and summary tools, safe HTTP fetching
+mcp_server/              MCP server and its in-app wrappers
 ```
 
 ---
@@ -148,13 +131,8 @@ ai-research-assistant/
 ## Key Concepts Implemented
 
 ### LangGraph StateGraph
-The entire workflow is a **directed graph** where each node is an agent. State flows between nodes, with conditional routing determined by the `phase` field. The `ToolNode` creates automatic tool-call execution loops.
-
-```python
-graph.add_conditional_edges("researcher", route_after_researcher)
-# → routes to "tool_executor" if tools were called
-# → routes to "rag_builder" if research is complete
-```
+Three nodes run in order. The researcher and reporter each have a tool loop with a round limit; when it is
+reached the model must answer with what it has.
 
 ### Custom MCP Server
 Built with **FastMCP** — the same protocol used by Claude Desktop:
@@ -165,18 +143,12 @@ def fetch_arxiv_papers(query: str, max_results: int = 5) -> str:
     """Search ArXiv for recent papers."""
     ...
 
-mcp.run(transport="stdio")  # stdio or SSE transport
+mcp.run(transport="stdio")
 ```
 
 ### RAG Pipeline
-```python
-# Ingest web content
-ingester = DocumentIngester()
-ingester.ingest(scraped_text, source="https://example.com")
-
-# Semantic retrieval at report time
-results = vector_store.similarity_search(query, k=8)
-```
+Each run indexes its own successful sources in a temporary in-memory collection, which is deleted when
+the run ends.
 
 ### Custom LangChain Tool
 ```python
@@ -202,7 +174,7 @@ Powered by: LangGraph • LangChain • RAG • Custom Tools • MCP Servers
 
 Starting research on: LangGraph multi-agent systems
 
-Pipeline: Supervisor → Researcher (web + ArXiv +  + Brave MCP) → RAG Indexer → Reporter
+Pipeline: Researcher (web + ArXiv + Brave MCP) → RAG Indexer → Reporter
 
 Researching...
 Research complete! (47.3s)
@@ -225,24 +197,19 @@ LangGraph is a framework built on LangChain that enables...
 
 | Package            | Purpose                            |
 | ------------------ | ---------------------------------- |
-| `langgraph`        | Multi-agent workflow orchestration |
-| `langchain`        | LLM chains, tools, prompts         |
-| `langchain-openai` | GPT-4o-mini integration            |
-| `langchain-chroma` | ChromaDB vector store integration  |
-| `chromadb`         | Local vector database              |
-| `fastmcp`          | Custom MCP server framework        |
-| `mcp`              | Model Context Protocol SDK         |
-| `tavily-python`    | Real-time web search               |
-| `beautifulsoup4`   | HTML scraping & cleaning           |
-| `streamlit`        | Interactive Web UI with live tracking|
-| `langsmith`        | Agent observability & tracing      |
-| `rich`             | Beautiful terminal UI              |
+| `langgraph`        | Workflow orchestration             |
+| `langchain`        | Chat models and tools              |
+| `chromadb`         | Vector store                       |
+| `fastmcp`          | MCP server framework               |
+| `streamlit`        | Web UI                             |
+| `langsmith`        | Optional tracing                   |
+| `rich`             | Terminal UI                        |
 
 ---
 
 ## MCP Server Integration
 
-This project includes a **production-ready MCP server** that can be connected to Claude Desktop or any MCP-compatible client:
+This project includes an **MCP server** that can be connected to Claude Desktop or any MCP-compatible client:
 
 ```json
 // Claude Desktop config (~/.claude/claude_desktop_config.json)
@@ -262,17 +229,11 @@ Available MCP tools:
 
 ---
 
-## Testing Individual Components
+## Testing
 
 ```bash
-# Test custom tools only
-python -c "from tools.custom_tools import WebScraperTool; print(WebScraperTool()._run('https://python.org')[:200])"
-
-# Test RAG ingestion
-python -c "from rag.retriever import DocumentIngester; d = DocumentIngester(); print(d.ingest('Test content about LangGraph', 'test'))"
-
-# Test MCP server tools directly
-python -c "from mcp_server.mcp_client import get_local_mcp_tools; tools = get_local_mcp_tools(); print(tools[0].run('LangGraph'))"
+pip install pytest pytest-timeout
+python -m pytest tests          # offline, uses a fake LLM, never reads .env
 ```
 
 ---
@@ -296,4 +257,4 @@ MIT License — feel free to fork, extend, and make it your own.
 
 ---
 
-*Built to demonstrate production-grade AI engineering skills. Questions or feedback? Open an issue!*
+*Built to demonstrate AI engineering skills. Questions or feedback? Open an issue!*

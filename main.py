@@ -13,55 +13,50 @@ from __future__ import annotations
 
 import argparse
 import html
-import json
-import os
-import re
 import sys
 import time
-from pathlib import Path
 
 # ── Environment & LangSmith init ───────────────────────────────────────────────
 from dotenv import load_dotenv
 
 load_dotenv()  # load .env before anything else
 
-from config.logging_setup import get_logger, redact, safe_error, setup_logging  # noqa: E402
+from config.logging_setup import get_logger, safe_error, setup_logging  # noqa: E402
 
 setup_logging()
 log = get_logger("app")
 
 try:
-    import langsmith
+    from langsmith import utils as langsmith_utils
 
-    _ls_api_key = os.getenv("LANGCHAIN_API_KEY", "")
-    _ls_tracing = os.getenv("LANGCHAIN_TRACING_V2", "false").lower() == "true"
-    _ls_project = os.getenv("LANGCHAIN_PROJECT", "AI-Research-Assistant")
-
-    if _ls_api_key and _ls_tracing:
-        _ls_client = langsmith.Client(api_key=_ls_api_key)
-        log.info("langsmith tracing enabled project=%s", _ls_project)
-    else:
-        _ls_client = None
-        log.info("langsmith tracing disabled (LANGCHAIN_API_KEY and LANGCHAIN_TRACING_V2 not both set)")
+    # Ask the SDK itself: it honours both LANGSMITH_* and LANGCHAIN_* variables.
+    TRACING_ON = bool(langsmith_utils.tracing_is_enabled())
 except ImportError:
-    _ls_client = None
+    TRACING_ON = False
     log.warning("langsmith package not installed; tracing unavailable")
 
-from rich.console import Console
-from rich.markdown import Markdown
-from rich.panel import Panel
-from rich.progress import Progress, SpinnerColumn, TextColumn
-from rich.rule import Rule
-from rich.text import Text
+TRACING_NOTICE = "LangSmith tracing is on: topics, page text and reports are sent to LangSmith."
+log.info("langsmith tracing %s", "enabled" if TRACING_ON else "disabled")
+
+from rich.console import Console  # noqa: E402
+from rich.markdown import Markdown  # noqa: E402
+from rich.markup import escape  # noqa: E402
+from rich.panel import Panel  # noqa: E402
+from rich.progress import Progress, SpinnerColumn, TextColumn  # noqa: E402
+from rich.rule import Rule  # noqa: E402
+from rich.text import Text  # noqa: E402
 
 try:
     import streamlit as st
 except ImportError:
     st = None
 
-from agents.report_editor import edit_report
-from agents.research_graph import run_research
-from config.llm import PROVIDERS, env_config, env_key_for, make_config
+from agents.research_graph import run_research  # noqa: E402
+from app import auth, jobs  # noqa: E402
+from app.render import log_html, no_images, plain  # noqa: E402
+from config.llm import PROVIDERS, env_config, env_key_for, make_config  # noqa: E402
+from storage.history import ChatChanged, StorageError, get_history  # noqa: E402
+from tools.custom_tools import save_report_file  # noqa: E402
 
 console = Console()
 
@@ -80,23 +75,23 @@ def print_banner():
 
 
 def get_topic(args) -> str:
-    if args.topic:
-        return args.topic
-    if len(sys.argv) > 1 and not sys.argv[1].startswith("--"):
-        return " ".join(sys.argv[1:])
+    if args.topic is not None:
+        return args.topic.strip()
+    if args.words:
+        return " ".join(args.words).strip()
     console.print("\n[bold yellow]What would you like to research?[/bold yellow]")
     console.print("[dim]Examples: 'LangGraph multi-agent systems', 'RAG vs fine-tuning'[/dim]\n")
     return input("Research topic: ").strip()
 
 
-def run(topic: str):
-    console.print(f"\n[bold green]Starting research on:[/bold green] [cyan]{topic}[/cyan]\n")
+def run(topic: str) -> None:
+    console.print(f"\n[bold green]Starting research on:[/bold green] [cyan]{escape(topic)}[/cyan]\n")
+    if TRACING_ON:
+        console.print(f"[yellow]{TRACING_NOTICE}[/yellow]")
     console.print(Rule(style="dim"))
 
     pipeline_text = Text()
     pipeline_text.append("Pipeline: ", style="bold")
-    pipeline_text.append("Supervisor", style="cyan")
-    pipeline_text.append(" → ", style="dim")
     pipeline_text.append("Researcher", style="green")
     pipeline_text.append(" (web + ArXiv + Brave MCP)", style="dim")
     pipeline_text.append(" → ", style="dim")
@@ -115,33 +110,30 @@ def run(topic: str):
         transient=False,
     ) as progress:
         task = progress.add_task("Researching...", total=None)
-        try:
-            final_state = run_research(topic)
-            progress.update(task, description="Research complete")
-        except Exception as exc:
-            progress.stop()
-            log.error("cli run failed: %s", safe_error(exc))
-            console.print(f"\n[bold red]Error during research:[/bold red] {redact(str(exc))}")
-            raise
+        final_state = run_research(topic)
+        progress.update(task, description="Research complete")
 
     elapsed = time.time() - start_time
+    report = final_state.get("report", "")
+    if not report.strip():
+        console.print("[bold red]No report was produced.[/bold red]")
+        sys.exit(1)
+
     console.print(f"\n[dim]Completed in {elapsed:.1f}s[/dim]\n")
     console.print(Rule(title="Research Report", style="bold magenta"))
-
-    report = final_state.get("report", "")
-    if report:
-        console.print(Markdown(report))
-    else:
-        messages = final_state.get("messages", [])
-        if messages:
-            last = messages[-1]
-            content = last.content if hasattr(last, "content") else str(last)
-            console.print(Markdown(content))
-        else:
-            console.print("[yellow]No report generated.[/yellow]")
-
+    console.print(Markdown(report))
     console.print(Rule(style="dim"))
-    console.print("\n[dim]Report also saved to ./output/ directory[/dim]")
+
+    for warning in final_state.get("warnings") or []:
+        console.print(f"[yellow]Warning:[/yellow] {escape(warning)}")
+    try:
+        path = save_report_file(report, topic)
+    except OSError as exc:
+        log.error("report file not written: %s", safe_error(exc))
+        console.print("[bold red]The report could not be saved to a file.[/bold red]")
+        sys.exit(1)
+    console.print("\nReport saved to:")
+    console.print(str(path), markup=False, highlight=False, soft_wrap=True)
 
 
 # ── Streamlit UI ───────────────────────────────────────────────────────────────
@@ -331,6 +323,8 @@ hr { border-color: #DCE1F2 !important; }
     padding: 14px 18px;
     max-height: 360px;
     overflow-y: auto;
+    display: flex;
+    flex-direction: column-reverse;   /* stay scrolled to the newest line */
     font-family: "Source Code Pro", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 0.8125rem;
     line-height: 1.6;
@@ -339,7 +333,11 @@ hr { border-color: #DCE1F2 !important; }
 .ara-log-line { padding: 4px 0; animation: ara-rise .35s var(--ease) both; }
 .ara-log-line + .ara-log-line { border-top: 1px solid #E3E7F5; }
 .ara-log-line.is-tool { padding-left: 20px; color: #6A6F8C; }
+.ara-log-line.is-thought { padding-left: 20px; color: #4A4770; font-style: italic; white-space: pre-wrap;
+    background: #ECEFFB; border-left: 3px solid var(--indigo); border-radius: 8px; margin: 4px 0; padding-right: 10px; }
+.ara-log-line.is-thought::before { content: "💭 Thinking: "; font-style: normal; font-weight: 700; color: var(--indigo); }
 .ara-log-line.is-done { color: var(--indigo); font-weight: 700; }
+.ara-log-line.is-warning { color: #8A5300; }
 
 
 /* ── Polish ── */
@@ -474,6 +472,14 @@ hr { border-color: #DCE1F2 !important; }
     padding: 4px 6px 4px 14px; transition: box-shadow .25s var(--ease), transform .25s var(--ease); }
 [data-testid="stChatInput"]:focus-within { box-shadow: 0 0 0 4px rgba(59,53,144,0.18), 0 22px 44px -12px rgba(46,42,120,0.55);
     transform: translateY(-2px); }
+[data-testid="stChatInput"] textarea { color: #1D1B3B !important; -webkit-text-fill-color: #1D1B3B !important; caret-color: var(--indigo); }
+[data-testid="stChatInput"] textarea::placeholder { color: #6A6F8C !important; -webkit-text-fill-color: #6A6F8C !important; opacity: 1; }
+[data-testid="stTextInput"] input, [data-testid="stTextArea"] textarea, [data-baseweb="select"] > div { background: #fff !important; color: #1D1B3B !important; -webkit-text-fill-color: #1D1B3B !important; }
+[data-testid="stTextInput"] input::placeholder, [data-testid="stTextArea"] textarea::placeholder { color: #6A6F8C !important; -webkit-text-fill-color: #6A6F8C !important; opacity: 1; }
+[data-baseweb="popover"] li, [data-baseweb="menu"] li { color: #1D1B3B !important; background: #fff !important; }
+[data-testid="stExpander"] summary, [data-testid="stExpander"] summary * { color: #1D1B3B !important; }
+[data-testid="stExpander"] details { background: #fff; border-radius: 14px; }
+[data-testid="stMain"] label, [data-testid="stSidebar"] label, [data-testid="stCaptionContainer"], .stSubheader, h1, h2, h3 { color: var(--indigo-deep); }
 [data-testid="stChatInput"] > div, [data-testid="stChatInput"] textarea { background: transparent !important; border: none !important; box-shadow: none !important; }
 [data-testid="stChatInputSubmitButton"] { background: var(--indigo) !important; color: #fff !important; border-radius: 50% !important;
     box-shadow: 0 8px 16px -6px rgba(59,53,144,.8); transition: transform .25s var(--ease); }
@@ -494,61 +500,6 @@ hr { border-color: #DCE1F2 !important; }
 """
 
 
-def _format_message(text: str) -> str:
-    """Escape agent text for HTML and render **bold** spans."""
-    escaped = html.escape(text)
-    return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
-
-
-def _log_line(etype: str, msg: str) -> str:
-    if etype == "tool_call":
-        css = "ara-log-line is-tool"
-    elif etype in ("complete", "node_done"):
-        css = "ara-log-line is-done"
-    else:
-        css = "ara-log-line"
-    return f'<div class="{css}">{_format_message(msg)}</div>'
-
-
-# ── Saved chats ────────────────────────────────────────────────────────────────
-# Every finished research (with its edit thread and undo versions) is kept in a
-# JSON file so chats survive a page refresh or app restart. API keys are never
-# stored here.
-SESSIONS_FILE = Path(__file__).parent / "sessions" / "history.json"
-MAX_SESSIONS = 50
-
-
-def _load_sessions() -> list:
-    try:
-        data = json.loads(SESSIONS_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    if not isinstance(data, list):
-        return []
-    return [d for d in data if isinstance(d, dict) and d.get("topic") and d.get("report")][-MAX_SESSIONS:]
-
-
-def _save_sessions(history: list) -> None:
-    try:
-        SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = SESSIONS_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(history[-MAX_SESSIONS:], ensure_ascii=False), encoding="utf-8")
-        tmp.replace(SESSIONS_FILE)
-    except OSError:
-        pass  # saving is best effort; the app keeps working from memory
-
-
-def _reset_chat() -> None:
-    """Start a fresh chat. Saved chats stay in the sidebar."""
-    for k in ("report", "error", "topic", "pending_edit"):
-        st.session_state[k] = ""
-    st.session_state.log = []
-    st.session_state.chat = []
-    st.session_state.versions = []
-    st.session_state.viewing_idx = None
-    st.session_state.report_rev += 1
-
-
 PIPELINE_NODES = [("researcher", "Research"), ("rag_builder", "Index"), ("reporter", "Report")]
 
 
@@ -567,6 +518,21 @@ def _stepper_html(done: set, active: str | None) -> str:
     return f'<div class="ara-stepper">{"".join(parts)}</div>'
 
 
+def _pipeline_state(events: list) -> tuple[set, str | None]:
+    done: set = set()
+    active = "researcher"
+    for event in events:
+        node = event.get("node")
+        if node not in dict(PIPELINE_NODES):
+            continue
+        if event.get("type") == "node_start":
+            active = node
+        elif event.get("type") == "node_done":
+            done.add(node)
+            active = None
+    return done, active
+
+
 SUGGESTIONS = [
     "LangGraph multi-agent systems",
     "RAG vs fine-tuning in 2026",
@@ -574,50 +540,198 @@ SUGGESTIONS = [
 ]
 
 
-def streamlit_app():
-    import queue
-    import threading
-    from datetime import datetime
+def _require_password() -> None:
+    """Show only a sign-in form until APP_PASSWORD (if set) has been entered."""
+    if not auth.password() or st.session_state.get("signed_in"):
+        return
+    st.subheader("AI Research Assistant")
+    with st.form("sign_in"):
+        entered = st.text_input("Password", type="password", key="password")
+        submitted = st.form_submit_button("Sign in", type="primary")
+    if submitted:
+        ok = auth.check(entered, st.context.ip_address or "")
+        if ok:
+            st.session_state.signed_in = True
+            st.rerun()
+        st.error("Wrong password." if ok is False else
+                 "Another sign-in attempt is being checked. Try again in a few seconds.")
+    st.stop()
 
+
+def _open_chat(chat_id: str | None) -> None:
+    """Show a saved chat, or a fresh one when chat_id is None."""
+    st.session_state.chat_id = chat_id
+    st.session_state.unsaved = None
+    st.session_state.seen = None
+    st.session_state.error = ""
+
+
+def _detach_job() -> None:
+    st.session_state.job_id = None
+    st.query_params.pop("job", None)
+
+
+def _attach(job: jobs.Job) -> None:
+    st.session_state.job_id = job.id
+    st.query_params["job"] = job.id      # a reload of this page finds the job again
+
+
+def _current_job() -> jobs.Job | None:
+    """The job this tab is waiting for. A finished one is taken over and detached."""
+    job_id = st.session_state.job_id or st.query_params.get("job")
+    if not job_id:
+        return None
+    job = jobs.get(job_id)
+    if job is None:
+        _detach_job()
+        st.session_state.notice = ("That run is no longer available (the app was restarted). "
+                                   "Finished research is listed under Chats.")
+        return None
+
+    record = job.record
+    if job.status == "running":
+        st.session_state.job_id = job_id
+        if job.kind == "edit":           # keep the report on screen while it is edited
+            if record["id"] is None:
+                st.session_state.unsaved = record
+            st.session_state.chat_id = record["id"]
+        else:
+            _open_chat(None)
+        return job
+
+    _detach_job()
+    if job.status == "cancelled":
+        if job.note:
+            _open_chat(None)
+            st.session_state.notice = job.note
+        elif job.kind == "edit":
+            st.session_state.notice = "Edit cancelled. The report is unchanged."
+        else:
+            _open_chat(None)
+            st.session_state.notice = "Research cancelled."
+    elif job.status == "error":
+        if job.kind == "research":
+            _open_chat(None)
+            st.session_state.error = f"Research on “{job.topic}” failed: {job.error}"
+        else:                            # for example: changed or deleted in another tab
+            st.session_state.error = job.error
+            st.session_state.held = job.instruction
+    else:
+        _open_chat(record["id"])
+        if record["id"] is None or job.save_error:
+            st.session_state.unsaved = record
+            st.session_state.error = job.save_error
+    return None
+
+
+def _view(history) -> dict | None:
+    """The chat on screen, read fresh from storage so tabs never overwrite each other."""
+    if st.session_state.unsaved:
+        return st.session_state.unsaved
+    chat_id = st.session_state.chat_id
+    if not chat_id:
+        return None
+    try:
+        record = history.get(chat_id)
+    except StorageError as exc:
+        st.error(str(exc))
+        return None
+    if record is None:
+        _open_chat(None)
+        st.session_state.notice = "That chat was deleted."
+    return record
+
+
+def _save_change(history, record: dict, **changes) -> None:
+    """Store a change made in this tab (undo, manual edit, chat message)."""
+    updated = {**record, **changes}
+    if record["id"] is None:
+        st.session_state.unsaved = updated
+        return
+    try:
+        updated = history.update(updated)
+    except ChatChanged as exc:
+        st.session_state.notice = str(exc)
+    except StorageError as exc:
+        st.session_state.error = str(exc)
+    else:
+        st.session_state.seen = (updated["id"], updated["rev"])
+
+
+def _cancel_button(job: jobs.Job) -> None:
+    if st.button("Cancel", key="cancel_job"):
+        job.cancel()
+        st.rerun()
+
+
+@st.fragment(run_every=0.5) if st is not None else (lambda f: f)
+def _live_panel(job_id: str) -> None:
+    """Progress of a running job. Only this block refreshes while waiting."""
+    job = jobs.get(job_id)
+    if job is None or job.status != "running":
+        st.rerun()                       # whole page: take over the result
+    events = list(job.events)
+    if job.kind == "research":
+        st.html(_stepper_html(*_pipeline_state(events)))
+        st.subheader("Agent activity")
+        st.html(log_html(events))
+    else:
+        with st.chat_message("user"):
+            st.markdown(no_images(job.instruction))
+        with st.chat_message("assistant"):
+            st.markdown("Updating the report…")
+            if events:
+                st.html(log_html(events))
+
+
+def streamlit_app():
     st.set_page_config(
         page_title="AI Research Assistant",
         layout="wide",
-        initial_sidebar_state="expanded",
+        initial_sidebar_state="auto",    # closed on phones, open on wide screens
     )
 
     st.markdown(APP_CSS, unsafe_allow_html=True)
+    _require_password()
 
     # ── Session state init ─────────────────────────────────────────────────────
     defaults = {
-        "topic": "",
-        "report": "",
+        "chat_id": None,        # saved chat on screen
+        "unsaved": None,        # a chat that could not be stored (kept in memory)
+        "seen": None,           # (chat_id, revision) last shown, to spot changes from other tabs
+        "job_id": None,         # research or edit this tab is waiting for
         "error": "",
-        "running": False,
-        "log": [],
-        "history": None,        # filled from disk below: list of {topic, report, log, ts, chat, versions}
-        "viewing_idx": None,    # index into history for sidebar click
-        "run_config": None,     # LLMConfig for the active run (holds the key; memory only)
-        "chat": [],             # edit thread for the current report: {role, text}
-        "versions": [],         # earlier versions of the current report, for undo
-        "report_rev": 0,        # bumps whenever the report text changes (resets the manual editor)
-        "pending_edit": "",     # edit instruction waiting to be processed
+        "notice": "",
+        "confirm_delete": False,
+        "held": "",             # an edit request that could not be applied, so it is not lost
     }
     for k, v in defaults.items():
         if k not in st.session_state:
             st.session_state[k] = v
-    if st.session_state.history is None:
-        st.session_state.history = _load_sessions()
+
+    history = get_history()
+    job = _current_job()
+    running = job is not None
+    try:
+        chats = history.list()
+        storage_error = ""
+    except StorageError as exc:
+        chats, storage_error = [], str(exc)
+    record = _view(history)
+
+    # Did another tab change this chat since it was last shown here?
+    previous = st.session_state.seen
+    stale = bool(record and previous and previous[0] == record["id"] and previous[1] != record["rev"])
+    st.session_state.seen = (record["id"], record["rev"]) if record else None
 
     # ── Sidebar ────────────────────────────────────────────────────────────────
-    running = st.session_state.running
     try:
         env_cfg = env_config()
     except ValueError as exc:
         env_cfg = None
-        st.sidebar.error(str(exc))
+        st.sidebar.error(plain(str(exc)))
 
     ICONS = {
-        "Supervisor": '<path d="M6 3v6a4 4 0 0 0 4 4h4a4 4 0 0 1 4 4v4"/><circle cx="6" cy="3" r="1.5"/><path d="m15 19 3 3 3-3"/>',
         "Researcher": '<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>',
         "RAG builder": '<ellipse cx="12" cy="5.5" rx="7" ry="2.8"/><path d="M5 5.5v6c0 1.6 3.1 2.8 7 2.8s7-1.2 7-2.8v-6M5 11.5v6c0 1.6 3.1 2.8 7 2.8s7-1.2 7-2.8v-6"/>',
         "Reporter": '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
@@ -629,6 +743,8 @@ def streamlit_app():
             "<div><b>Research Assistant</b><span>Agents · RAG · MCP</span></div></div>",
             unsafe_allow_html=True,
         )
+        if TRACING_ON:
+            st.info(TRACING_NOTICE)
         # Containers fix the visual order (model, chats, pipeline) while the
         # model widgets still run before the main area needs their values.
         model_box = st.container()
@@ -637,7 +753,7 @@ def streamlit_app():
 
     # ── Chats ──────────────────────────────────────────────────────────────────
     with hist_box:
-        count = len(st.session_state.history)
+        count = len(chats)
         st.markdown(
             f'<div class="ara-sec"><span>Chats</span>'
             f'{f"<em>{count}</em>" if count else ""}</div>',
@@ -645,48 +761,59 @@ def streamlit_app():
         )
         if st.button("＋  New chat", key="new_chat", type="primary", width="stretch",
                      disabled=running):
-            _reset_chat()
+            _open_chat(None)
             st.rerun()
 
-        if not count:
+        for notice in history.notices:
+            st.warning(plain(notice))
+        if storage_error:
+            st.error(plain(storage_error))
+        elif not count:
             st.markdown('<div class="ara-empty">No saved chats yet.<br>Every research you run is saved here.</div>',
                         unsafe_allow_html=True)
-        else:
-            active = st.session_state.viewing_idx
-            if active is not None:
+        if count:
+            if record and record["id"]:
                 st.markdown(
-                    f"<style>.st-key-hist_{active} button "
+                    f"<style>.st-key-hist_{record['id']} button "
                     "{ background: #E7E9FA !important; box-shadow: inset 4px 0 0 #3B3590, var(--shadow) !important; }"
                     "</style>",
                     unsafe_allow_html=True,
                 )
-            for i, item in enumerate(reversed(st.session_state.history)):
-                real_idx = count - 1 - i
-                truncated = item["topic"][:38] + "…" if len(item["topic"]) > 40 else item["topic"]
-                label = f"{truncated}\n{item.get('ts', '')}"
-                if st.button(label, key=f"hist_{real_idx}", width="stretch", disabled=running):
-                    st.session_state.viewing_idx = real_idx
-                    st.session_state.topic = item["topic"]
-                    st.session_state.report = item["report"]
-                    st.session_state.log = item.get("log", [])
-                    st.session_state.chat = list(item.get("chat", []))
-                    st.session_state.versions = list(item.get("versions", []))
-                    st.session_state.elapsed = item.get("elapsed")
-                    st.session_state.pending_edit = ""
-                    st.session_state.report_rev += 1
-                    st.session_state.error = ""
+            for item in chats:
+                topic = item["topic"]
+                truncated = topic[:38] + "…" if len(topic) > 40 else topic
+                label = f"{plain(truncated)}\n{plain(item.get('ts') or '')}"
+                if st.button(label, key=f"hist_{item['id']}", width="stretch", disabled=running):
+                    _open_chat(item["id"])
                     st.rerun()
-            if st.button("Delete all chats", key="clear_hist", width="stretch", disabled=running):
-                st.session_state.history = []
-                _save_sessions([])
-                _reset_chat()
-                st.rerun()
+            if not st.session_state.confirm_delete:
+                if st.button("Delete all chats", key="clear_hist", width="stretch", disabled=running):
+                    st.session_state.confirm_delete = True
+                    st.rerun()
+            else:
+                st.warning(f"Delete all {count} chats, their report files in output/ and the old "
+                           "history.json copy? Runs still in progress are stopped and discarded. "
+                           "This cannot be undone.")
+                yes, no = st.columns(2)
+                if yes.button("Delete", key="confirm_clear", width="stretch", disabled=running):
+                    st.session_state.confirm_delete = False
+                    try:
+                        failed = jobs.delete_all(history)
+                    except StorageError as exc:
+                        st.session_state.error = str(exc)
+                    else:
+                        _open_chat(None)
+                        if failed:
+                            st.session_state.error = f"Chats deleted, but {failed} file(s) could not be removed."
+                    st.rerun()
+                if no.button("Keep", key="cancel_clear", width="stretch"):
+                    st.session_state.confirm_delete = False
+                    st.rerun()
 
     # ── Pipeline ───────────────────────────────────────────────────────────────
     with pipe_box:
         st.markdown('<div class="ara-sec"><span>Pipeline</span></div>', unsafe_allow_html=True)
         steps = [
-            ("Supervisor", "Routes workflow phases"),
             ("Researcher", "Web, ArXiv, Wikipedia"),
             ("RAG builder", "ChromaDB indexing"),
             ("Reporter", "Writes the final report"),
@@ -741,6 +868,8 @@ def streamlit_app():
             st.caption("Anthropic has no embeddings API, so RAG uses a local embedding model.")
         st.caption("LangGraph, LangChain, ChromaDB, Tavily, ArXiv")
 
+    no_key = f"No API key for {spec.label}. Enter one in the sidebar, or set {spec.key_envs[0]} in .env."
+
     # ── Main content ───────────────────────────────────────────────────────────
     st.markdown(
         '<div class="ara-hero"><small>LangGraph · RAG · MCP</small>'
@@ -752,306 +881,172 @@ def streamlit_app():
 
     # ── Chat input (pinned to the bottom of the page) ──────────────────────────
     # No report yet: the message is a research topic. With a report: it is an edit instruction.
-    has_report = bool(st.session_state.report)
     prompt = st.chat_input(
         "Ask for changes: remove a section, add details, or paste links to update from…"
-        if has_report
+        if record
         else "Research topic, e.g. LangGraph multi-agent systems",
-        disabled=st.session_state.running or bool(st.session_state.pending_edit),
+        disabled=running,
     )
-    start_clicked = False
     topic_input = ""
-    if prompt and prompt.strip():
-        if has_report:
-            st.session_state.pending_edit = prompt.strip()
-        else:
-            st.session_state.topic = prompt.strip()
-            st.session_state.autostart = True
-        st.rerun()
+    if prompt and prompt.strip() and not running:
+        if record:
+            config = make_config(provider, model, ui_key)
+            if config.is_ready:
+                try:
+                    _attach(jobs.start_edit(record, prompt.strip(), config, history))
+                    st.session_state.held = ""
+                except jobs.EditInProgress as exc:
+                    st.session_state.notice = str(exc)
+                    st.session_state.held = prompt.strip()
+            else:
+                _save_change(history, record, chat=record["chat"] + [
+                    {"role": "user", "text": prompt.strip()}, {"role": "assistant", "text": no_key}])
+            st.rerun()
+        topic_input = prompt.strip()
 
     # ── Suggestions (empty state) ──────────────────────────────────────────────
-    if not st.session_state.report and not st.session_state.running and not st.session_state.error:
+    if not record and not running and not st.session_state.error:
         st.markdown('<div class="ara-label ara-suggest">Try one of these</div>', unsafe_allow_html=True)
         cols = st.columns(len(SUGGESTIONS))
         for col, text in zip(cols, SUGGESTIONS):
             with col:
                 if st.button(text, key=f"sugg_{text}", width="stretch"):
-                    st.session_state.topic = text
-                    st.session_state.autostart = True
-                    st.rerun()
-
-    if st.session_state.pop("autostart", False):
-        start_clicked = True
-        topic_input = st.session_state.topic
+                    topic_input = text
 
     # ── Trigger ────────────────────────────────────────────────────────────────
-    if start_clicked:
-        run_cfg = make_config(provider, model, ui_key)
-        if not topic_input.strip():
-            st.error("Please enter a research topic.")
-        elif not run_cfg.is_ready:
-            st.error(
-                f"No API key for {spec.label}. Enter one in the sidebar, "
-                f"or set {spec.key_envs[0]} in .env."
-            )
+    if topic_input and not running:
+        config = make_config(provider, model, ui_key)
+        if not config.is_ready:
+            st.error(no_key)
         else:
-            st.session_state.run_config = run_cfg
-            st.session_state.topic = topic_input.strip()
-            st.session_state.report = ""
-            st.session_state.error = ""
-            st.session_state.log = []
-            st.session_state.chat = []
-            st.session_state.versions = []
-            st.session_state.report_rev += 1
-            st.session_state.running = True
-            st.session_state.viewing_idx = None
+            _open_chat(None)
+            _attach(jobs.start_research(topic_input, config, history))
             st.rerun()
 
-    # ── Live research panel ────────────────────────────────────────────────────
-    if st.session_state.running:
-        st.markdown(
-            f'<span class="ara-status">Researching: {html.escape(st.session_state.topic)}</span>',
-            unsafe_allow_html=True,
-        )
-        stepper_placeholder = st.empty()
-        stepper_placeholder.markdown(_stepper_html(set(), "researcher"), unsafe_allow_html=True)
-
-        st.subheader("Agent activity")
-        log_placeholder = st.empty()
-        started_at = time.time()
-        done_nodes: set = set()
-        active_node = "researcher"
-
-        event_queue: queue.Queue = queue.Queue()
-        result_holder: dict = {}
-
-        def _callback(event: dict) -> None:
-            event_queue.put(event)
-
-        topic_snapshot = st.session_state.topic
-        run_cfg_snapshot = st.session_state.run_config
-
-        def _worker() -> None:
-            try:
-                final_state = run_research(
-                    topic_snapshot,
-                    status_callback=_callback,
-                    llm_config=run_cfg_snapshot,
-                )
-                result_holder["state"] = final_state
-            except Exception as exc:
-                log.error("ui run failed: %s", safe_error(exc))
-                result_holder["error"] = redact(str(exc))
-            finally:
-                event_queue.put({"type": "__done__"})
-
-        thread = threading.Thread(target=_worker, daemon=True)
-        try:
-            from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
-            add_script_run_ctx(thread, get_script_run_ctx())
-        except Exception:
-            pass
-        thread.start()
-
-        # Poll queue → render live
-        log_lines: list[str] = []
-        while True:
-            try:
-                event = event_queue.get(timeout=0.4)
-            except queue.Empty:
-                continue
-
-            if event.get("type") == "__done__":
-                break
-
-            msg = event.get("message", "")
-            etype = event.get("type", "")
-            node = event.get("node")
-            if node in dict(PIPELINE_NODES):
-                if etype == "node_start":
-                    active_node = node
-                elif etype == "node_done":
-                    done_nodes.add(node)
-                    active_node = None
-                stepper_placeholder.markdown(_stepper_html(done_nodes, active_node), unsafe_allow_html=True)
-            log_lines.append(_log_line(etype, msg))
-            log_placeholder.markdown(
-                f'<div class="ara-log">{"".join(log_lines)}</div>',
-                unsafe_allow_html=True,
-            )
-
-        thread.join()
-
-        # Store results
-        st.session_state.running = False
-        st.session_state.log = log_lines
-        st.session_state.elapsed = time.time() - started_at
-
-        if "error" in result_holder:
-            st.session_state.error = result_holder["error"]
-        else:
-            final = result_holder.get("state", {})
-            report = final.get("report", "")
-            if not report:
-                msgs = final.get("messages", [])
-                report = getattr(msgs[-1], "content", str(msgs[-1])) if msgs else "No report generated."
-            st.session_state.report = report
-
-            # Save to history memory
-            ts = datetime.now().strftime("%b %d · %H:%M")
-            st.session_state.history.append({
-                "topic": st.session_state.topic,
-                "report": st.session_state.report,
-                "log": log_lines,
-                "ts": ts,
-                "chat": [],
-                "versions": [],
-                "elapsed": st.session_state.get("elapsed"),
-            })
-            st.session_state.history = st.session_state.history[-MAX_SESSIONS:]
-            st.session_state.viewing_idx = len(st.session_state.history) - 1
-            _save_sessions(st.session_state.history)
-
-        st.rerun()
-
-    # ── Show activity log (post-run) ───────────────────────────────────────────
-    if st.session_state.log and not st.session_state.running:
-        with st.expander("Agent activity log", expanded=False):
-            st.markdown(
-                f'<div class="ara-log">{"".join(st.session_state.log)}</div>',
-                unsafe_allow_html=True,
-            )
-
-    # ── Error ──────────────────────────────────────────────────────────────────
+    if st.session_state.notice:
+        st.info(plain(st.session_state.notice))
+        st.session_state.notice = ""
+    if stale:
+        st.warning("This chat was changed in another tab. You are now seeing the latest version.")
     if st.session_state.error:
-        st.error(st.session_state.error)
+        st.error(plain(st.session_state.error))
+    if st.session_state.held and record:
+        st.caption("Your request, not applied:")
+        st.code(st.session_state.held, language=None, wrap_lines=True)
+
+    # ── Running job ────────────────────────────────────────────────────────────
+    if job:
+        status = "Researching" if job.kind == "research" else "Editing"
+        st.html(f'<span class="ara-status">{status}: {html.escape(job.topic)}</span>')
+        if job.kind == "research":
+            _cancel_button(job)
+            st.caption("You can reload this page: the research keeps running and is saved when it finishes.")
+            _live_panel(job.id)
+            return
+
+    if not record:
+        return
 
     # ── Report ─────────────────────────────────────────────────────────────────
-    def _sync_history() -> None:
-        """Keep the saved history entry in step with the report being edited."""
-        i = st.session_state.viewing_idx
-        if i is not None and 0 <= i < len(st.session_state.history):
-            st.session_state.history[i].update(
-                report=st.session_state.report,
-                chat=list(st.session_state.chat),
-                versions=list(st.session_state.versions),
-            )
-            _save_sessions(st.session_state.history)
+    if record["log"]:
+        with st.expander("Agent activity log", expanded=False):
+            st.html(log_html(record["log"]))
 
-    def _commit(new_report: str) -> None:
-        st.session_state.versions = (st.session_state.versions + [st.session_state.report])[-20:]
-        st.session_state.report = new_report
-        st.session_state.report_rev += 1
+    st.divider()
+    head_col, new_col = st.columns([4, 1], vertical_alignment="center")
+    with head_col:
+        st.header("Research report")
+    with new_col:
+        if st.button("New chat", key="new_research", width="stretch", disabled=running):
+            _open_chat(None)
+            st.rerun()
+    st.html(f'<span class="ara-chip">{html.escape(record["topic"])}</span>')
+    for warning in record["warnings"]:
+        st.warning(plain(warning))
+    report = record["report"]
+    words = len(report.split())
+    elapsed = record["elapsed"]
+    tiles = [(f"{words:,}", "Words"), (f"{max(1, round(words / 220))} min", "Read time")]
+    tiles.append((f"{elapsed:.0f}s" if elapsed else "–", "Research time"))
+    st.markdown(
+        '<div class="ara-stats">'
+        + "".join(f'<div class="ara-stat"><b>{v}</b><span>{k}</span></div>' for v, k in tiles)
+        + "</div>",
+        unsafe_allow_html=True,
+    )
+    with st.container(border=True):
+        st.markdown(no_images(report))
 
-    if st.session_state.report:
-        st.divider()
-        head_col, new_col = st.columns([4, 1], vertical_alignment="center")
-        with head_col:
-            st.header("Research report")
-        with new_col:
-            if st.button("New chat", key="new_research", width="stretch"):
-                _reset_chat()
-                st.rerun()
-        st.markdown(
-            f'<span class="ara-chip">{html.escape(st.session_state.topic)}</span>',
-            unsafe_allow_html=True,
+    act_dl, act_undo, _spacer = st.columns([1.3, 1.3, 2.4])
+    with act_dl:
+        st.download_button(
+            label="Download report (.md)",
+            data=report,
+            file_name=f"report_{record['topic'][:40].replace(' ', '_')}.md",
+            mime="text/markdown",
+            width="stretch",
         )
-        words = len(st.session_state.report.split())
-        elapsed = st.session_state.get("elapsed")
-        tiles = [(f"{words:,}", "Words"), (f"{max(1, round(words / 220))} min", "Read time")]
-        tiles.append((f"{elapsed:.0f}s" if elapsed else "–", "Research time"))
-        st.markdown(
-            '<div class="ara-stats">'
-            + "".join(f'<div class="ara-stat"><b>{v}</b><span>{k}</span></div>' for v, k in tiles)
-            + "</div>",
-            unsafe_allow_html=True,
-        )
-        with st.container(border=True):
-            st.markdown(st.session_state.report)
+    with act_undo:
+        if st.button("Undo last change", key="undo_edit", width="stretch",
+                     disabled=running or not record["versions"]) and not stale:
+            _save_change(history, record, report=record["versions"][-1], versions=record["versions"][:-1],
+                         chat=record["chat"] + [{"role": "assistant", "text": "Reverted to the previous version."}])
+            st.rerun()
 
-        act_dl, act_undo, _spacer = st.columns([1.3, 1.3, 2.4])
-        with act_dl:
-            st.download_button(
-                label="Download report (.md)",
-                data=st.session_state.report,
-                file_name=f"report_{st.session_state.topic[:40].replace(' ', '_')}.md",
-                mime="text/markdown",
-                width="stretch",
-            )
-        with act_undo:
-            if st.button("Undo last change", key="undo_edit", width="stretch",
-                         disabled=not st.session_state.versions):
-                st.session_state.report = st.session_state.versions.pop()
-                st.session_state.report_rev += 1
-                st.session_state.chat.append({"role": "assistant", "text": "Reverted to the previous version."})
-                _sync_history()
-                st.rerun()
+    # The editor follows the report until the user types; after that the draft is theirs,
+    # even if the report changes underneath (another tab, or an edit that finished).
+    draft_key = f"manual_{record['id']}"
+    base_key = f"{draft_key}_base"       # the report the draft started from
+    typed = st.session_state.get(draft_key)
+    if typed is None or typed == st.session_state.get(base_key) or typed.strip() == report.strip():
+        st.session_state[draft_key] = st.session_state[base_key] = report
+    outdated = st.session_state[base_key] != report
 
-        with st.expander("Edit manually"):
+    with st.expander("Edit manually", expanded=outdated):
+        if outdated:
+            st.warning("The report changed after you started typing. Your draft is kept below; "
+                       "saving it replaces the newer report (Undo brings that back).")
+        # A form sends the typed text with the click, so one click saves.
+        with st.form("manual_edit", border=False):
             draft = st.text_area(
                 "Report Markdown",
-                value=st.session_state.report,
                 height=360,
-                key=f"manual_{st.session_state.report_rev}",
+                key=draft_key,
                 label_visibility="collapsed",
+                disabled=running,
             )
-            if st.button("Save my edits", key="save_manual", type="primary",
-                         disabled=draft.strip() == st.session_state.report.strip() or not draft.strip()):
-                _commit(draft.strip())
-                st.session_state.chat.append({"role": "assistant", "text": "Saved your manual edits."})
-                _sync_history()
+            submitted = st.form_submit_button("Save my edits", type="primary", disabled=running)
+            discard = outdated and st.form_submit_button("Discard my draft", disabled=running)
+        if discard:
+            st.session_state[base_key] = draft      # counts as untouched, so the next run reloads it
+            st.rerun()
+        if submitted and not stale:
+            if not draft.strip():
+                st.warning("The report cannot be empty.")
+            elif draft.strip() == report.strip():
+                st.info("There are no changes to save.")
+            else:
+                _save_change(
+                    history, record, report=draft.strip(), versions=(record["versions"] + [report])[-20:],
+                    chat=record["chat"] + [{"role": "assistant", "text": "Saved your manual edits."}])
                 st.rerun()
 
-        # ── Edit conversation ──────────────────────────────────────────────────
-        st.markdown('<div class="ara-label">Edit this report</div>', unsafe_allow_html=True)
-        if not st.session_state.chat and not st.session_state.pending_edit:
-            st.markdown(
-                '<div class="ara-empty">Use the chat box below to change the report. For example:<br>'
-                "<b>Remove the Future Outlook section</b><br>"
-                "<b>Add details from https://… to Key Findings</b><br>"
-                "<b>Make the summary shorter</b></div>",
-                unsafe_allow_html=True,
-            )
-        for m in st.session_state.chat:
-            with st.chat_message(m["role"]):
-                st.markdown(m["text"])
-
-        if st.session_state.pending_edit:
-            instruction = st.session_state.pending_edit
-            st.session_state.pending_edit = ""
-            with st.chat_message("user"):
-                st.markdown(instruction)
-            with st.chat_message("assistant"):
-                edit_cfg = make_config(provider, model, ui_key)
-                if not edit_cfg.is_ready:
-                    reply = (f"No API key for {spec.label}. Enter one in the sidebar, "
-                             f"or set {spec.key_envs[0]} in .env.")
-                    st.markdown(reply)
-                else:
-                    with st.status("Updating the report…", expanded=True) as status_box:
-                        try:
-                            result = edit_report(
-                                st.session_state.report, instruction, edit_cfg,
-                                status=lambda msg: status_box.write(msg),
-                            )
-                            _commit(result["report"])
-                            reply = result["summary"]
-                            if result["links"]:
-                                reply += "\n\n" + "\n".join(
-                                    f"- {'✅ Read' if ok else '⚠️ Could not read'} {url}"
-                                    for url, ok in result["links"]
-                                )
-                            status_box.update(label="Report updated", state="complete", expanded=False)
-                        except Exception as exc:
-                            log.error("ui edit failed: %s", safe_error(exc))
-                            reply = f"Could not update the report: {redact(str(exc))}"
-                            status_box.update(label="Update failed", state="error", expanded=False)
-            st.session_state.chat += [
-                {"role": "user", "text": instruction},
-                {"role": "assistant", "text": reply},
-            ]
-            _sync_history()
-            st.rerun()
+    # ── Edit conversation ──────────────────────────────────────────────────────
+    st.markdown('<div class="ara-label">Edit this report</div>', unsafe_allow_html=True)
+    if not record["chat"] and not running:
+        st.markdown(
+            '<div class="ara-empty">Use the chat box below to change the report. For example:<br>'
+            "<b>Remove the Future Outlook section</b><br>"
+            "<b>Add details from https://… to Key Findings</b><br>"
+            "<b>Make the summary shorter</b></div>",
+            unsafe_allow_html=True,
+        )
+    for m in record["chat"]:
+        with st.chat_message(m["role"]):
+            st.markdown(no_images(m["text"]))
+    if job:
+        _live_panel(job.id)
+        _cancel_button(job)
 
 
 # ── CLI entry ──────────────────────────────────────────────────────────────────
@@ -1060,17 +1055,26 @@ def main():
     parser = argparse.ArgumentParser(
         description="AI Research Assistant – LangGraph + LangChain + RAG + MCP"
     )
-    parser.add_argument("--topic", "-t", type=str, help="Research topic")
-    args, _ = parser.parse_known_args()
+    parser.add_argument("words", nargs="*", metavar="TOPIC", help="Research topic")
+    parser.add_argument("--topic", "-t", type=str, help="Research topic (instead of TOPIC)")
+    args = parser.parse_args()           # unknown options are an error, not a topic
+    if args.topic is not None and args.words:
+        parser.error("give the topic either as TOPIC or with --topic, not both")
 
     print_banner()
-    topic = get_topic(args)
-
-    if not topic:
-        console.print("[red]Please provide a research topic.[/red]")
+    try:
+        topic = get_topic(args)
+        if not topic:
+            console.print("[red]Please provide a research topic.[/red]")
+            sys.exit(2)
+        run(topic)
+    except (KeyboardInterrupt, EOFError):
+        console.print("\n[yellow]Cancelled.[/yellow]")
+        sys.exit(130)
+    except Exception as exc:
+        log.error("cli run failed: %s", safe_error(exc))
+        console.print(f"\n[bold red]Error:[/bold red] {escape(jobs.error_text(exc))}")
         sys.exit(1)
-
-    run(topic)
 
 
 if __name__ == "__main__":

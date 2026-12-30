@@ -1,0 +1,19 @@
+[theme]
+base = "light"
+primaryColor = "#3B3590"
+backgroundColor = "#E4E8F5"
+secondaryBackgroundColor = "#EEF1FB"
+textColor = "#1D1B3B"
+
+[server]
+# Only this computer can connect. To share the app, set APP_PASSWORD first, then
+# override with: streamlit run main.py --server.address 0.0.0.0
+address = "127.0.0.1"
+maxUploadSize = 5
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# Do not show tracebacks and server paths in the browser.
+showErrorDetails = "none"
